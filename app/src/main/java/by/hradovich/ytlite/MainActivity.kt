@@ -51,7 +51,6 @@ class MainActivity : Activity() {
     private val tabs = listOf(
         TabDef(R.string.tab_home, "FEwhat_to_watch", false, R.id.navHome),
         TabDef(R.string.tab_subs, "FEsubscriptions", true, R.id.navSubs),
-        TabDef(R.string.tab_history, "FEhistory", true, R.id.navHistory),
     )
 
     private lateinit var pager: ViewPager2
@@ -92,6 +91,9 @@ class MainActivity : Activity() {
     // плеер
     private lateinit var panel: View
     private lateinit var player: PlayerScreen
+    private lateinit var music: MusicScreen
+    private lateinit var musicTab: MusicTab
+    private lateinit var libraryTab: LibraryTab
     private var started = false
 
     // мини-плеер
@@ -148,6 +150,9 @@ class MainActivity : Activity() {
         pager = findViewById(R.id.pager)
         panel = findViewById(R.id.playerPanel)
         player = PlayerScreen(this, panel)
+        music = MusicScreen(this, findViewById(R.id.musicPlayer))
+        musicTab = MusicTab(this, pager)
+        libraryTab = LibraryTab(this, pager)
 
         // Вкладки: каждая — отдельная лента, живут все три (кэш и позиция сохраняются)
         feeds = tabs.map { t ->
@@ -155,12 +160,14 @@ class MainActivity : Activity() {
                 InnerTube.browse(t.browseId)
             }
         }
-        pager.offscreenPageLimit = feeds.size
+        // После лент — «Музыка» и «Библиотека»
+        val pageViews = feeds.map { it.root } + musicTab.root + libraryTab.root
+        pager.offscreenPageLimit = pageViews.size
         pager.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-            override fun getItemCount() = feeds.size
+            override fun getItemCount() = pageViews.size
             override fun getItemViewType(position: Int) = position
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                val v = feeds[viewType].root
+                val v = pageViews[viewType]
                 (v.parent as? ViewGroup)?.removeView(v)
                 v.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 return object : RecyclerView.ViewHolder(v) {}
@@ -170,16 +177,27 @@ class MainActivity : Activity() {
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 navItems.forEachIndexed { i, v -> v.alpha = if (i == position) 1f else 0.55f }
-                if (!feeds[position].loaded) feeds[position].load()
+                when (position) {
+                    MUSIC_TAB -> if (!musicTab.loaded) musicTab.load()
+                    LIBRARY_TAB -> if (!libraryTab.loaded) libraryTab.load()
+                    else -> if (!feeds[position].loaded) feeds[position].load()
+                }
+                query.setHint(if (position == MUSIC_TAB) R.string.music_search_hint else R.string.search_hint)
             }
         })
 
-        navItems = tabs.map { findViewById(it.navId) }
+        navItems = tabs.map { findViewById<View>(it.navId) } + findViewById<View>(R.id.navMusic) + findViewById<View>(R.id.navLibrary)
         navItems.forEachIndexed { i, v ->
             v.setOnClickListener {
                 closeAllPages()
                 if (searchContainer.visibility == View.VISIBLE) exitSearch()
-                if (pager.currentItem == i) feeds[i].scrollTop() else pager.setCurrentItem(i, false)
+                if (pager.currentItem == i) {
+                    when (i) {
+                        MUSIC_TAB -> musicTab.scrollTop()
+                        LIBRARY_TAB -> libraryTab.scrollTop()
+                        else -> feeds[i].scrollTop()
+                    }
+                } else pager.setCurrentItem(i, false)
             }
         }
 
@@ -213,8 +231,14 @@ class MainActivity : Activity() {
         }
 
         accountIcon.setOnClickListener { showAccountMenu() }
+        findViewById<View>(R.id.bell).setOnClickListener {
+            setBadge(0)
+            openPage(NotificationsPage(this, pagesBox))
+        }
 
-        mini.setOnClickListener { expandPlayer() }
+        mini.setOnClickListener {
+            if (PlaybackService.isMusic(controller?.currentMediaItem)) showMusicPlayer() else expandPlayer()
+        }
         miniPlay.setOnClickListener { controller?.let { if (it.isPlaying) it.pause() else it.play() } }
         findViewById<View>(R.id.miniClose).setOnClickListener {
             controller?.run { stop(); clearMediaItems() }
@@ -250,7 +274,8 @@ class MainActivity : Activity() {
             link != null -> openVideo(link.first, null, link.second)
             i.action == Intent.ACTION_VIEW || i.action == Intent.ACTION_SEND ->
                 Toast.makeText(this, R.string.link_unsupported, Toast.LENGTH_SHORT).show()
-            i.getBooleanExtra(EXTRA_EXPAND, false) -> expandPlayer()
+            i.getBooleanExtra(EXTRA_EXPAND, false) ->
+                if (PlaybackService.instance?.currentIsMusic == true) showMusicPlayer() else expandPlayer()
         }
         setIntent(Intent(this, MainActivity::class.java))
     }
@@ -265,17 +290,23 @@ class MainActivity : Activity() {
             controller = c
             c.addListener(playerListener)
             player.attach(c)
+            music.attach(c)
             updateVideoTrack()
             updateMini()
         }, ContextCompat.getMainExecutor(this))
     }
 
+    private var leftPipAt = 0L
+
     override fun onStop() {
+        // окно «картинки в картинке» закрыли — как в YouTube, видео останавливается
+        if (android.os.SystemClock.elapsedRealtime() - leftPipAt < 1500) controller?.pause()
         started = false
         updateVideoTrack() // окно скрыто — дальше только звук
         ui.removeCallbacks(tick)
         controller?.removeListener(playerListener)
         player.detach()
+        music.detach()
         future?.let { MediaController.releaseFuture(it) }
         future = null
         controller = null
@@ -294,6 +325,7 @@ class MainActivity : Activity() {
         pages.lastOrNull()?.onResume()
         updateAccountIcon()
         if (Auth.active?.id != shownAccount) accountChanged()
+        checkNotifications()
         val acc = Auth.active
         if (acc != null && acc.name.isEmpty()) {
             Net.io.execute {
@@ -312,6 +344,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            music.visible -> music.hide()
             player.expanded -> if (!player.onBack()) collapsePlayer()
             pages.isNotEmpty() -> if (!pages.last().onBack()) closePage(pages.last())
             searchContainer.visibility == View.VISIBLE ->
@@ -327,10 +360,17 @@ class MainActivity : Activity() {
         expandPlayer()
     }
 
+    /** Видео сразу с комментариями (уведомление об ответе). */
+    fun openVideoComments(id: String, params: String?, commentId: String? = null) {
+        if (music.visible) music.hide()
+        player.openComments(id, params, commentId)
+        expandPlayer()
+    }
+
     /** Видео показывается только в развёрнутом плеере при открытом окне; иначе — только звук. */
     private fun updateVideoTrack() {
         val c = controller ?: return
-        val video = started && player.expanded && !PlaybackService.audioOnly
+        val video = started && player.expanded && !PlaybackService.audioOnly && !PlaybackService.isMusic(c.currentMediaItem)
         if (c.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO) == !video) return
         c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !video)
@@ -397,6 +437,32 @@ class MainActivity : Activity() {
 
     fun openStats() = openPage(StatsPage(this, pagesBox))
 
+    // ---------- музыка ----------
+
+    fun openMusicPage(browseId: String, type: MusicItem.Type) {
+        if (player.expanded) collapsePlayer()
+        if (music.visible) music.hide()
+        openPage(MusicPageView(this, pagesBox, browseId, type))
+    }
+
+    fun showMusicPlayer(q: QItem? = null) {
+        if (player.expanded) collapsePlayer()
+        hideKeyboard()
+        music.show(q)
+        updateMini()
+    }
+
+    fun onMusicHidden() = updateMini()
+
+    fun onMusicLibraryChanged() = musicTab.libraryChanged()
+
+    fun openHistory() = openPage(HistoryPage(this, pagesBox))
+
+    fun openPlaylist(id: String) {
+        if (player.expanded) collapsePlayer()
+        openPage(PlaylistPage(this, pagesBox, id))
+    }
+
     private fun openPage(p: AppPage) {
         pages += p
         pagesBox.addView(p.view)
@@ -441,6 +507,12 @@ class MainActivity : Activity() {
         query.setText(text)
         query.setSelection(text.length)
         Prefs.addHistory(text)
+        // на вкладке «Музыка» ищем в YouTube Music
+        if (pager.currentItem == MUSIC_TAB) {
+            exitSearch()
+            openPage(MusicPageView(this, pagesBox, null, null, query = text))
+            return
+        }
         searchQuery = text
         hideSuggestions()
         searchFeed.load()
@@ -480,6 +552,32 @@ class MainActivity : Activity() {
         }, 200)
     }
 
+    // ---------- уведомления ----------
+
+    private var notifCheckedAt = 0L
+    private var notifFor: String? = null
+
+    /** Счётчик непрочитанных — только при открытии приложения и не чаще раза в 5 минут (без фоновой работы). */
+    private fun checkNotifications() {
+        val acc = Auth.active
+        findViewById<View>(R.id.bellBox).visibility = if (acc != null) View.VISIBLE else View.GONE
+        if (acc == null) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (notifFor == acc.id && now - notifCheckedAt < 5 * 60_000) return
+        notifFor = acc.id
+        notifCheckedAt = now
+        Net.io.execute {
+            val n = runCatching { InnerTube.unseenCount() }.onFailure { ErrorLog.log("Уведомления: счётчик", it) }.getOrNull() ?: return@execute
+            runOnUiThread { if (Auth.active?.id == acc.id) setBadge(n) }
+        }
+    }
+
+    private fun setBadge(n: Int) {
+        val b = findViewById<TextView>(R.id.bellBadge)
+        b.visibility = if (n > 0) View.VISIBLE else View.GONE
+        b.text = if (n > 99) "99+" else n.toString()
+    }
+
     // ---------- аккаунты и меню ----------
 
     private fun updateAccountIcon() {
@@ -490,8 +588,13 @@ class MainActivity : Activity() {
 
     private fun accountChanged() {
         shownAccount = Auth.active?.id
+        setBadge(0)
+        notifCheckedAt = 0
+        checkNotifications()
         feeds.forEach { it.reset() }
         searchFeed.reset()
+        musicTab.reset()
+        if (libraryTab.loaded) libraryTab.reset()
         feeds.forEach { it.load() }
         if (searchQuery.isNotEmpty()) searchFeed.load()
     }
@@ -510,6 +613,8 @@ class MainActivity : Activity() {
         menu.menu.add(2, QUALITY_WIFI, 103, getString(R.string.quality_wifi, qualityName(Prefs.qualityWifi)))
         menu.menu.add(2, QUALITY_MOBILE, 104, getString(R.string.quality_mobile, qualityName(Prefs.qualityMobile)))
         menu.menu.add(2, SPONSOR, 105, R.string.sponsorblock_menu)
+        menu.menu.add(2, SOUND, 105, R.string.sound_menu)
+        menu.menu.add(2, PIP, 105, R.string.pip).apply { isCheckable = true; isChecked = Prefs.pip }
         menu.menu.add(2, LANGUAGE, 106, getString(R.string.language_menu, languageName(Prefs.language)))
         menu.menu.add(3, LOG, 107, R.string.error_log)
         menu.menu.add(3, CHANNEL, 108, getString(R.string.channel_menu, getString(if (Prefs.channel == "beta") R.string.channel_beta else R.string.channel_stable)))
@@ -531,6 +636,8 @@ class MainActivity : Activity() {
                 QUALITY_WIFI -> chooseQuality(true)
                 QUALITY_MOBILE -> chooseQuality(false)
                 SPONSOR -> showSponsorSettings()
+                SOUND -> showSound()
+                PIP -> togglePip()
                 LANGUAGE -> chooseLanguage()
                 UPDATE -> Updates.check(this, force = true)
                 CHANNEL -> chooseChannel()
@@ -549,6 +656,70 @@ class MainActivity : Activity() {
         menu.show()
     }
 
+    // ---------- звук, картинка в картинке ----------
+
+    private fun showSound() {
+        val boosts = intArrayOf(0, 3, 6, 10)
+        fun boostName(b: Int) = if (b == 0) getString(R.string.off) else "+$b dB"
+        Options.show(
+            this, getString(R.string.sound), listOf(
+                Options.Toggle(getString(R.string.normalize), Prefs.normalize, getString(R.string.normalize_hint)) { Prefs.normalize = it },
+                Options.Action(getString(R.string.boost_is, boostName(Prefs.boostDb))) {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.boost)
+                        .setSingleChoiceItems(boosts.map { boostName(it) }.toTypedArray(), boosts.indexOf(Prefs.boostDb)) { d, i ->
+                            d.dismiss()
+                            Prefs.boostDb = boosts[i]
+                            if (boosts[i] > 0) Toast.makeText(this, R.string.battery_more, Toast.LENGTH_LONG).show()
+                        }
+                        .show()
+                },
+            )
+        )
+    }
+
+    private fun togglePip() {
+        if (Prefs.pip) {
+            Prefs.pip = false
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.pip)
+            .setMessage(R.string.pip_warning)
+            .setPositiveButton(R.string.enable) { _, _ -> Prefs.pip = true }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** Выход на рабочий стол с развёрнутым видео — продолжить в маленьком окне. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val c = controller ?: return
+        if (!Prefs.pip || !player.expanded || !c.isPlaying || PlaybackService.audioOnly ||
+            PlaybackService.isMusic(c.currentMediaItem)
+        ) return
+        val vs = c.videoSize
+        val ratio = if (vs.width > 0 && vs.height > 0) {
+            // Android принимает соотношение от 1:2.39 до 2.39:1
+            val r = vs.width.toFloat() / vs.height
+            when {
+                r > 2.39f -> android.util.Rational(239, 100)
+                r < 1 / 2.39f -> android.util.Rational(100, 239)
+                else -> android.util.Rational(vs.width, vs.height)
+            }
+        } else android.util.Rational(16, 9)
+        runCatching {
+            enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(ratio).build())
+        }.onFailure { ErrorLog.log("Картинка в картинке", it) }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        player.setPip(isInPictureInPictureMode)
+        if (!isInPictureInPictureMode) leftPipAt = android.os.SystemClock.elapsedRealtime()
+        updateVideoTrack()
+    }
+
     private fun chooseChannel() {
         val values = arrayOf("stable", "beta")
         AlertDialog.Builder(this)
@@ -560,7 +731,7 @@ class MainActivity : Activity() {
                 d.dismiss()
                 Prefs.channel = values[i]
                 if (values[i] == "beta") Updates.check(this, force = true)
-                else if (Updates.isBeta) Updates.rollback(this) // стоит бета — предложить вернуться на стабильную
+                else if (Updates.isBeta) Updates.switchToStable(this) // стоит бета — обновиться до новой стабильной или откатиться
             }
             .show()
     }
@@ -679,7 +850,7 @@ class MainActivity : Activity() {
     private fun updateMini() {
         val c = controller
         val item = c?.currentMediaItem
-        if (c == null || item == null || c.playbackState == Player.STATE_IDLE || (player.expanded && panel.translationY == 0f)) {
+        if (c == null || item == null || c.playbackState == Player.STATE_IDLE || (player.expanded && panel.translationY == 0f) || music.visible) {
             if (!(player.expanded && panel.translationY > 0f)) mini.visibility = View.GONE
             ui.removeCallbacks(tick)
             return
@@ -690,7 +861,10 @@ class MainActivity : Activity() {
         miniChannel.text = md.artist ?: ""
         if (miniThumb.tag != item.mediaId) {
             miniThumb.tag = item.mediaId
-            miniThumb.load("https://i.ytimg.com/vi/${item.mediaId}/mqdefault.jpg") { crossfade(false) }
+            // у музыки — квадратная обложка
+            val art = if (PlaybackService.isMusic(item)) (md.artworkUri ?: item.mediaMetadata.artworkUri)?.toString() else null
+            miniThumb.load(art ?: "https://i.ytimg.com/vi/${item.mediaId}/mqdefault.jpg") { crossfade(false) }
+            miniThumb.scaleType = if (art != null) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
         }
         miniPlay.setImageResource(if (c.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
         updateMiniProgress()
@@ -706,6 +880,8 @@ class MainActivity : Activity() {
 
     companion object {
         const val EXTRA_EXPAND = "expand"
+        private const val MUSIC_TAB = 2
+        private const val LIBRARY_TAB = 3
         private const val ADD = Menu.FIRST + 1000
         private const val LOGOUT = Menu.FIRST + 1001
         private const val QUALITY_WIFI = Menu.FIRST + 1002
@@ -717,6 +893,8 @@ class MainActivity : Activity() {
         private const val LANGUAGE = Menu.FIRST + 1008
         private const val CHANNEL = Menu.FIRST + 1009
         private const val ROLLBACK = Menu.FIRST + 1010
+        private const val SOUND = Menu.FIRST + 1011
+        private const val PIP = Menu.FIRST + 1012
     }
 }
 

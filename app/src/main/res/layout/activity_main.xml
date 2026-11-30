@@ -44,6 +44,38 @@
             android:padding="12dp"
             android:src="@drawable/ic_search" />
 
+        <FrameLayout
+            android:id="@+id/bellBox"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/bell"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/notifications"
+                android:padding="12dp"
+                android:src="@drawable/ic_bell" />
+
+            <TextView
+                android:id="@+id/bellBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="16dp"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="7dp"
+                android:layout_marginEnd="5dp"
+                android:background="@drawable/badge"
+                android:gravity="center"
+                android:minWidth="16dp"
+                android:paddingHorizontal="4dp"
+                android:textColor="#FFFFFFFF"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </FrameLayout>
+
         <ImageView
             android:id="@+id/account"
             android:layout_width="48dp"
@@ -219,9 +251,14 @@
             <TextView style="@style/NavLabel" android:text="@string/tab_subs" />
         </LinearLayout>
 
-        <LinearLayout android:id="@+id/navHistory" style="@style/NavItem">
-            <ImageView style="@style/NavIcon" android:src="@drawable/ic_history" />
-            <TextView style="@style/NavLabel" android:text="@string/tab_history" />
+        <LinearLayout android:id="@+id/navMusic" style="@style/NavItem">
+            <ImageView style="@style/NavIcon" android:src="@drawable/ic_music" />
+            <TextView style="@style/NavLabel" android:text="@string/tab_music" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/navLibrary" style="@style/NavItem">
+            <ImageView style="@style/NavIcon" android:src="@drawable/ic_library" />
+            <TextView style="@style/NavLabel" android:text="@string/tab_library" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>
@@ -230,6 +267,14 @@
     <include
         android:id="@+id/playerPanel"
         layout="@layout/player_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Музыкальный плеер: обложка и управление, видео не грузится -->
+    <include
+        android:id="@+id/musicPlayer"
+        layout="@layout/music_player"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />

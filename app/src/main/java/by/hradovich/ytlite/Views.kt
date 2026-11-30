@@ -82,7 +82,13 @@ fun TextView.bindSubscribe(channelId: String?, subscribed: Boolean) {
     }
 }
 
-class VideoAdapter(private val onClick: (Video) -> Unit) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+class VideoAdapter(
+    /** Пункт «Убрать из плейлиста» (на странице своего плейлиста). */
+    private val onRemove: ((Video) -> Unit)? = null,
+    private val onClick: (Video) -> Unit,
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    /** Можно ли убирать видео (только в своих плейлистах). */
+    var removable = true
     private val items = ArrayList<Video>()
     private val ids = HashSet<String>()
 
@@ -179,19 +185,40 @@ class VideoAdapter(private val onClick: (Video) -> Unit) : RecyclerView.Adapter<
         val pct = Prefs.watchedPercent(v.id).takeIf { it > 0 } ?: v.watched
         h.watched.progress = pct
         h.watched.visibility = if (pct > 0) View.VISIBLE else View.GONE
-        h.thumb.load(v.thumb) { crossfade(false) }
+        h.thumb.load(v.thumb) {
+            crossfade(false)
+            // подписанные ссылки превью (?sqp=…) со временем истекают — запасная, без подписи
+            if (!v.isPlaylist && v.id.length == 11) listener(onError = { _, _ ->
+                val plain = "https://i.ytimg.com/vi/${v.id}/hqdefault.jpg"
+                if (v.thumb != plain) h.thumb.load(plain) { crossfade(false) }
+            })
+        }
         h.avatar.loadAvatar(v.avatar)
         h.avatar.visibility = if (v.avatar == null && v.channel.isEmpty()) View.GONE else View.VISIBLE
         val ch = v.channelId
         h.avatar.setOnClickListener(if (ch != null) View.OnClickListener { it.context.openChannel(ch) } else null)
+        if (v.isPlaylist) {
+            h.meta.text = v.channel
+            h.avatar.visibility = View.GONE
+            h.itemView.setOnClickListener { it.context.openPlaylist(v.id) }
+            h.itemView.setOnLongClickListener(null)
+            return
+        }
         h.itemView.setOnClickListener { onClick(v) }
         h.itemView.setOnLongClickListener { showMenu(it, v); true }
     }
 
-    /** Меню долгого тапа: «Не интересует», «Поделиться», «Открыть канал». */
+    /** Меню долгого тапа: очередь, «Не интересует», «Поделиться», «Открыть канал». */
     private fun showMenu(anchor: View, v: Video) {
         val ctx = anchor.context
         val menu = PopupMenu(ctx, anchor)
+        menu.menu.add(0, 4, 0, R.string.play_next)
+        menu.menu.add(0, 5, 0, R.string.add_to_queue)
+        if (Auth.loggedIn) {
+            menu.menu.add(0, 6, 0, R.string.watch_later_add)
+            menu.menu.add(0, 7, 0, R.string.save_to_playlist)
+        }
+        if (onRemove != null && removable) menu.menu.add(0, 8, 0, R.string.remove_from_playlist)
         if (v.notInterestedToken != null && Auth.loggedIn) menu.menu.add(0, 1, 0, R.string.not_interested)
         menu.menu.add(0, 2, 1, R.string.share)
         if (v.channelId != null) menu.menu.add(0, 3, 2, R.string.open_channel)
@@ -206,6 +233,18 @@ class VideoAdapter(private val onClick: (Video) -> Unit) : RecyclerView.Adapter<
                     }
                 }
                 2 -> Share.video(ctx, v.id, v.title)
+                6 -> Library.addToWatchLater(ctx, v.id)
+                7 -> (ctx as? android.app.Activity)?.let { Library.saveToPlaylist(it, v.id) }
+                8 -> {
+                    remove(v.id)
+                    onRemove?.invoke(v)
+                }
+                4, 5 -> {
+                    val svc = PlaybackService.instance
+                    if (svc != null) svc.enqueue(QItem.of(v), next = item.itemId == 4)
+                    else if (item.itemId == 4) Queue.addNext(QItem.of(v)) else Queue.addLast(QItem.of(v))
+                    Toast.makeText(ctx, if (item.itemId == 4) R.string.queued_next else R.string.queued, Toast.LENGTH_SHORT).show()
+                }
                 3 -> v.channelId?.let { ctx.openChannel(it) }
             }
             true
@@ -246,7 +285,7 @@ object Share {
 /** Обработчик вертикального перетаскивания по видео. */
 interface DragListener {
     /** startXFraction: где по горизонтали начался жест (0..1). */
-    fun onDragStart(startXFraction: Float)
+    fun onDragStart(startXFraction: Float, startYFraction: Float)
     fun onDrag(dy: Float)
     fun onDragEnd(dy: Float)
 }
@@ -353,7 +392,7 @@ class TapOverlay(ctx: Context, private val onSingleTap: () -> Unit) : FrameLayou
                     dragging = true
                     removeCallbacks(singleTap)
                     parent?.requestDisallowInterceptTouchEvent(true)
-                    drag?.onDragStart(if (width > 0) downX / width else 0.5f)
+                    drag?.onDragStart(if (width > 0) downX / width else 0.5f, if (height > 0) downY / height else 0.5f)
                 }
                 if (dragging) drag?.onDrag(dy)
             }

@@ -88,6 +88,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (PlaybackService.isMusic(mediaItem)) return // у музыки свой экран
             mediaItem?.mediaId?.let { loadDetails(it) }
         }
 
@@ -112,8 +113,9 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         chapterView = root.findViewById(R.id.chapter)
         details = root.findViewById(R.id.details)
 
-        view.setShowNextButton(false)
-        view.setShowPreviousButton(false)
+        // «Следующее» — из очереди или по автовоспроизведению, «Предыдущее» — в начало / к прошлому видео
+        view.setShowNextButton(true)
+        view.setShowPreviousButton(true)
         view.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
         // Кнопка ставит конкретную ориентацию (а не переключает), поэтому повторный вызов безопасен
         view.setFullscreenButtonClickListener { full -> setLandscape(full) }
@@ -174,10 +176,11 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         controller = c
         c.addListener(playerListener)
         if (expanded) bindView()
-        if (!openPending()) c.currentMediaItem?.mediaId?.let { loadDetails(it) }
+        if (!openPending() && !PlaybackService.isMusic(c.currentMediaItem)) c.currentMediaItem?.mediaId?.let { loadDetails(it) }
     }
 
     fun detach() {
+        resetBrightness()
         controller?.removeListener(playerListener)
         view.player = null
         overlay.player = null
@@ -186,6 +189,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
 
     fun setExpanded(e: Boolean) {
         expanded = e
+        if (!e) resetBrightness()
         if (e) bindView() else {
             closeWeb()
             view.player = null
@@ -204,6 +208,21 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
     }
 
     /** Открыть видео (из ленты, ссылки, рекомендаций). */
+    /** Из уведомления об ответе: параметры ветки и сразу открыть комментарии. */
+    private var detailsParams: Pair<String, String?>? = null
+    private var commentsOnLoad: String? = null
+
+    fun openComments(id: String, params: String?, commentId: String? = null) {
+        detailsParams = id to params
+        commentsOnLoad = id
+        threadOnLoad = commentId
+        if (detailsFor == id) {
+            // это видео уже открыто — перезагрузить страницу с нужной веткой
+            detailsFor = null
+        }
+        open(id, null)
+    }
+
     fun open(id: String, title: String?, start: Long = 0) {
         Streams.prefetch(id)
         pending = id to start
@@ -389,13 +408,27 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
     // ---------- вертикальные жесты ----------
 
     private var dragStartX = 0f
+    private var dragStartY = 0f
     private var startBrightness = 0f
     private var startVolume = 0
 
+    /** Жест начат в мёртвой зоне (центр экрана или полоса у шторки) — ничего не делаем. */
+    private var dragIgnored = false
+
+    /** Вернуть системную (авто) яркость — при выходе из полноэкранного режима, сворачивании и уходе в фон. */
+    fun resetBrightness() {
+        val w = act.window
+        if (w.attributes.screenBrightness != android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+            w.attributes = w.attributes.apply { screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+    }
+
     private val dragHandler = object : DragListener {
-        override fun onDragStart(startXFraction: Float) {
+        override fun onDragStart(startXFraction: Float, startYFraction: Float) {
             dragStartX = startXFraction
-            if (isLandscape) {
+            dragStartY = startYFraction
+            // яркость — левая треть, громкость — правая; середина и верхняя полоса (там шторка) — без жестов
+            dragIgnored = isLandscape && (startXFraction in 0.34f..0.66f || startYFraction < 0.12f)
+            if (isLandscape && !dragIgnored) {
                 val b = act.window.attributes.screenBrightness
                 startBrightness = if (b >= 0) b else
                     Settings.System.getInt(act.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f
@@ -408,12 +441,20 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
                 act.dragPlayer(dy) // свайп вниз — свернуть в мини-плеер
                 return
             }
+            if (dragIgnored) return
             val h = playerBox.height.toFloat().coerceAtLeast(1f)
             val delta = -dy / h * 1.2f
             if (dragStartX < 0.5f) {
-                val b = (startBrightness + delta).coerceIn(0.01f, 1f)
-                act.window.attributes = act.window.attributes.apply { screenBrightness = b }
-                overlay.showInfo("☀  ${(b * 100).toInt()}%")
+                val raw = startBrightness + delta
+                if (raw < 0f) {
+                    // ниже минимума — снова системная автояркость
+                    resetBrightness()
+                    overlay.showInfo("☀  ${act.getString(R.string.brightness_auto)}")
+                } else {
+                    val b = raw.coerceIn(0.01f, 1f)
+                    act.window.attributes = act.window.attributes.apply { screenBrightness = b }
+                    overlay.showInfo("☀  ${(b * 100).toInt()}%")
+                }
             } else {
                 val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
                 val v = (startVolume + delta * max).toInt().coerceIn(0, max)
@@ -441,9 +482,44 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         val vs = c.videoSize
         val q = if (vs.height > 0) "${minOf(vs.width, vs.height)}p" else "—"
         val speed = c.playbackParameters.speed
+        val rows = mutableListOf<Options.Row>(
+            Options.Action(act.getString(R.string.quality_is, q)) { chooseQuality(c) },
+            Options.Action(act.getString(R.string.speed_is, speedName(speed))) { chooseSpeed(c) },
+            Options.Action(act.getString(R.string.sleep_is, sleepText())) { chooseSleep() },
+            Options.Action(act.getString(R.string.queue_is, Queue.items.size)) { showQueue(act) },
+            Options.Toggle(act.getString(R.string.autoplay), Prefs.autoplay) { Prefs.autoplay = it },
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            rows += Options.Toggle(act.getString(R.string.night_mode), Prefs.nightMode, act.getString(R.string.night_mode_hint)) {
+                Prefs.nightMode = it
+            }
+        }
+        Options.show(act, null, rows)
+    }
+
+    private fun sleepText(): String {
+        val s = PlaybackService.instance ?: return act.getString(R.string.off)
+        return when {
+            s.sleepAtEnd -> act.getString(R.string.sleep_end)
+            s.sleepAt > 0 -> act.getString(R.string.sleep_left, ((s.sleepAt - android.os.SystemClock.elapsedRealtime()) / 60_000 + 1).toInt())
+            else -> act.getString(R.string.off)
+        }
+    }
+
+    private fun chooseSleep() {
+        val values = intArrayOf(0, 15, 30, 45, 60, -1)
+        val names = values.map {
+            when {
+                it == 0 -> act.getString(R.string.off)
+                it < 0 -> act.getString(R.string.sleep_end)
+                else -> act.getString(R.string.minutes, it)
+            }
+        }.toTypedArray()
         AlertDialog.Builder(act)
-            .setItems(arrayOf(act.getString(R.string.quality_is, q), act.getString(R.string.speed_is, speedName(speed)))) { _, which ->
-                if (which == 0) chooseQuality(c) else chooseSpeed(c)
+            .setTitle(R.string.sleep)
+            .setItems(names) { _, i ->
+                PlaybackService.instance?.setSleep(values[i])
+                if (values[i] != 0) Toast.makeText(act, act.getString(R.string.sleep_set, names[i].lowercase()), Toast.LENGTH_SHORT).show()
             }
             .show()
     }
@@ -466,6 +542,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
             .setTitle(R.string.speed)
             .setSingleChoiceItems(values.map { speedName(it) }.toTypedArray(), cur) { d, i ->
                 c.setPlaybackSpeed(values[i])
+                Prefs.speed = values[i] // и для следующих видео
                 d.dismiss()
             }
             .show()
@@ -486,7 +563,8 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         related.submit(emptyList())
         relatedContinuation = null
         Net.io.execute {
-            val r = runCatching { InnerTube.next(id) }.onFailure { ErrorLog.log("Страница видео $id", it) }.getOrNull()
+            val params = detailsParams?.takeIf { it.first == id }?.second
+            val r = runCatching { InnerTube.next(id, params) }.onFailure { ErrorLog.log("Страница видео $id", it) }.getOrNull()
             act.runOnUiThread {
                 if (detailsFor != id || r == null) return@runOnUiThread
                 current = r
@@ -496,6 +574,11 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
                 related.submit(r.related.items)
                 relatedContinuation = r.related.continuation
                 commentsToken = r.commentsToken
+                if (commentsOnLoad == id) {
+                    commentsOnLoad = null
+                    detailsParams = null
+                    if (r.commentsToken != null) openComments()
+                }
             }
         }
     }
@@ -538,6 +621,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
             val dislikeBtn: View = v.findViewById(R.id.dislikeBtn)
             val dislikeIcon: ImageView = v.findViewById(R.id.dislikeIcon)
             val share: View = v.findViewById(R.id.shareBtn)
+            val save: View = v.findViewById(R.id.saveBtn)
             val commentsCard: View = v.findViewById(R.id.commentsCard)
             val commentsHeader: TextView = v.findViewById(R.id.commentsHeader)
             val teaserRow: View = v.findViewById(R.id.teaserRow)
@@ -578,6 +662,9 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
             h.likeBtn.setOnClickListener { rate(if (likeStatus == "LIKE") "INDIFFERENT" else "LIKE") }
             h.dislikeBtn.setOnClickListener { rate(if (likeStatus == "DISLIKE") "INDIFFERENT" else "DISLIKE") }
             h.share.setOnClickListener { share() }
+            // «Сохранить»: «Смотреть позже» и плейлисты с галочками
+            h.save.visibility = if (Auth.loggedIn) View.VISIBLE else View.GONE
+            h.save.setOnClickListener { detailsFor?.let { id -> Library.saveToPlaylist(act, id) } }
 
             val hasComments = d != null && d.commentsToken != null
             h.commentsCard.visibility = if (hasComments) View.VISIBLE else View.GONE
@@ -751,7 +838,14 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         repliesAdapter.submit(emptyList())
     }
 
+    /** Позиция общего списка — чтобы вернуться из ветки туда же. */
+    private var commentsScroll: android.os.Parcelable? = null
+
+    /** Из уведомления: id комментария, ветку которого открыть после загрузки. */
+    private var threadOnLoad: String? = null
+
     private fun openComments() {
+        val fromReplies = mode == Mode.REPLIES
         mode = Mode.COMMENTS
         panelTitle.text = listOf(act.getString(R.string.comments), current?.commentsCount.orEmpty()).filter { it.isNotBlank() }.joinToString("  ")
         panelBack.visibility = View.GONE
@@ -759,6 +853,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         panelMessage.visibility = View.GONE
         commentList.visibility = View.VISIBLE
         commentList.adapter = commentsAdapter
+        if (fromReplies) commentsScroll?.let { commentList.layoutManager?.onRestoreInstanceState(it) }
         updateSortRow()
         updateInput()
         showPanel()
@@ -817,6 +912,14 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
                         updateInput()
                         if (!more && p.items.isEmpty()) showPanelMessage(act.getString(R.string.no_comments))
                     }
+                    // из уведомления — сразу нужная ветка (YouTube ставит её первой)
+                    threadOnLoad?.let { want ->
+                        threadOnLoad = null
+                        val top = want.substringBefore('.')
+                        val c = p.items.firstOrNull { it.id == top || it.id == want }
+                        if (c != null) openReplies(c)
+                        else ErrorLog.log("Ветка из уведомления $want", IllegalStateException("не найдена среди ${p.items.size} комментариев"))
+                    }
                 }.onFailure {
                     ErrorLog.log("Комментарии", it)
                     if (!more) showPanelMessage(act.getString(R.string.comments_failed))
@@ -826,6 +929,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
     }
 
     private fun openReplies(c: Comment) {
+        if (mode == Mode.COMMENTS) commentsScroll = commentList.layoutManager?.onSaveInstanceState()
         mode = Mode.REPLIES
         repliesParent = c
         repliesCont = c.repliesToken
@@ -836,6 +940,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         repliesAdapter.submit(listOf(c))
         commentList.adapter = repliesAdapter
         updateInput()
+        if (Auth.loggedIn && c.replyParams == null) ErrorLog.log("Ответ на комментарий ${c.id}", IllegalStateException("нет параметров ответа"))
         loadReplies(more = false)
     }
 
@@ -909,6 +1014,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
             val text: TextView = v.findViewById(R.id.cText)
             val likes: TextView = v.findViewById(R.id.cLikes)
             val replies: TextView = v.findViewById(R.id.cReplies)
+            val reply: TextView = v.findViewById(R.id.cReply)
         }
 
         @SuppressLint("NotifyDataSetChanged")
@@ -958,6 +1064,23 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
                 h.replies.text = repliesText(c.replies)
                 h.replies.setOnClickListener { onReplies?.invoke(c) }
             }
+            // «Ответить»: в общем списке — открыть ветку; в ветке — поле ввода, у ответа с «@имя »
+            val inThread = onReplies == null
+            val canReply = Auth.loggedIn && (if (inThread) repliesParent?.replyParams != null else c.replyParams != null)
+            h.reply.visibility = if (canReply) View.VISIBLE else View.GONE
+            if (canReply) h.reply.setOnClickListener {
+                if (inThread) {
+                    if (position > 0 && c.author.isNotBlank()) {
+                        val tag = (if (c.author.startsWith("@")) c.author else "@${c.author}") + " "
+                        if (!input.text.startsWith(tag)) input.setText(tag + input.text)
+                        input.setSelection(input.text.length)
+                    }
+                } else onReplies?.invoke(c)
+                input.requestFocus()
+                input.post {
+                    act.getSystemService(InputMethodManager::class.java).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
         }
     }
 
@@ -975,6 +1098,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
 
     /** Поставить нужную ориентацию. Если она уже такая — ничего не делать (без зацикливания). */
     private fun setLandscape(land: Boolean) {
+        if (!land) resetBrightness()
         if (land == isLandscape) return
         val target = if (land) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -1028,8 +1152,20 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         }
     }
 
+    /** Картинка в картинке: только видео, без кнопок и описания. */
+    var pip = false
+        private set
+
+    fun setPip(on: Boolean) {
+        pip = on
+        view.useController = !on
+        if (on) view.hideController()
+        overlay.visibility = if (on) View.GONE else View.VISIBLE
+        applyLayout()
+    }
+
     private fun applyLayout() {
-        val land = isLandscape
+        val land = isLandscape || pip
         val lp = playerBox.layoutParams as LinearLayout.LayoutParams
         if (land) {
             lp.height = ViewGroup.LayoutParams.MATCH_PARENT
@@ -1044,7 +1180,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         view.setFullscreenButtonState(land)
         if (!land) view.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
         // В полноэкранном режиме — под скрытыми системными панелями, чтобы кадр был ровно по центру
-        val full = land && expanded
+        val full = land && expanded && !pip
         WindowCompat.setDecorFitsSystemWindows(act.window, !full)
 
         val ic = WindowCompat.getInsetsController(act.window, act.window.decorView)
