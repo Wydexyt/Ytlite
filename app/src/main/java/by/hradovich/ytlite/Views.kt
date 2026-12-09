@@ -180,9 +180,10 @@ class VideoAdapter(
         val h = holder as VH
         h.title.text = v.title
         h.meta.text = listOf(v.channel, v.meta).filter { it.isNotBlank() }.joinToString(" · ")
-        h.duration.text = v.duration
-        h.duration.visibility = if (v.duration.isEmpty()) View.GONE else View.VISIBLE
-        val pct = Prefs.watchedPercent(v.id).takeIf { it > 0 } ?: v.watched
+        h.duration.text = if (v.live) h.itemView.context.getString(R.string.live) else v.duration
+        h.duration.visibility = if (v.live || v.duration.isNotEmpty()) View.VISIBLE else View.GONE
+        h.duration.setBackgroundColor(if (v.live) 0xFFC51230.toInt() else 0xCC000000.toInt())
+        val pct = if (v.live) 0 else Prefs.watchedPercent(v.id).takeIf { it > 0 } ?: v.watched
         h.watched.progress = pct
         h.watched.visibility = if (pct > 0) View.VISIBLE else View.GONE
         h.thumb.load(v.thumb) {
@@ -437,6 +438,7 @@ class TapOverlay(ctx: Context, private val onSingleTap: () -> Unit) : FrameLayou
 
     private fun seek(side: Int) {
         val p = player ?: return
+        if (!p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
         val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         p.seekTo((p.currentPosition + side * 5_000L).coerceIn(0, dur))
         seconds += 5

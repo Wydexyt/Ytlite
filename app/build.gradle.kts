@@ -69,6 +69,7 @@ dependencies {
     val media3 = "1.8.0"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.media3:media3-ui:$media3")
 
@@ -84,4 +85,6 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20260814")
 }

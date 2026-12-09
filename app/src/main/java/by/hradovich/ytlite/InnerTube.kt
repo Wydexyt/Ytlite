@@ -24,6 +24,7 @@ data class Video(
     val subscribed: Boolean = false,
     val notInterestedToken: String? = null,
     val isPlaylist: Boolean = false, // карточка плейлиста (id = playlistId)
+    val live: Boolean = false,
 )
 
 class PlaylistInfo(val id: String, val title: String, val meta: String, val editable: Boolean, val videos: Page)
@@ -36,6 +37,7 @@ class ChannelInfo(
     val meta: String, // @handle · подписчики · видео
     val subscribed: Boolean,
     val videos: Page,
+    val streamsParams: String?,
 )
 
 class Page(val items: List<Video>, val continuation: String?)
@@ -123,8 +125,8 @@ object InnerTube {
     /** Поиск: видео и каналы вперемешку, как в YouTube. */
     fun search(query: String): Page = parse(post("search", JSONObject().put("query", query)))
 
-    fun more(endpoint: String, token: String, exclude: String? = null): Page {
-        val p = parse(post(endpoint, JSONObject().put("continuation", token)))
+    fun more(endpoint: String, token: String, exclude: String? = null, forChannel: Boolean = false): Page {
+        val p = parse(post(endpoint, JSONObject().put("continuation", token)), forChannel)
         return if (exclude == null) p else Page(p.items.filter { it.id != exclude }, p.continuation)
     }
 
@@ -136,7 +138,9 @@ object InnerTube {
         val s = find(j, "videoSecondaryInfoRenderer")
         val owner = s?.optJSONObject("owner")?.optJSONObject("videoOwnerRenderer")
         val vc = p?.optJSONObject("viewCount")?.optJSONObject("videoViewCountRenderer")
-        val views = (vc?.optJSONObject("shortViewCount") ?: vc?.optJSONObject("viewCount")).text()
+        val views = if (vc?.optBoolean("isLive") == true) {
+            vc.optJSONObject("viewCount").text().ifEmpty { vc.optJSONObject("shortViewCount").text() }
+        } else (vc?.optJSONObject("shortViewCount") ?: vc?.optJSONObject("viewCount")).text()
         val date = (p?.optJSONObject("relativeDateText") ?: p?.optJSONObject("dateText")).text()
         val desc = s?.optJSONObject("attributedDescription")?.optString("content")?.takeIf { it.isNotEmpty() }
             ?: s?.optJSONObject("description").text()
@@ -359,7 +363,15 @@ object InnerTube {
             parts += listOf(c4.optJSONObject("channelHandleText").text(), c4.optJSONObject("subscriberCountText").text())
                 .filter { it.isNotBlank() }
         }
-        val videos = parse(home)
+        val tabs = find(home, "twoColumnBrowseResultsRenderer")?.optJSONArray("tabs")
+        val streamsParams = (0 until (tabs?.length() ?: 0)).firstNotNullOfOrNull { index ->
+            val endpoint = tabs?.optJSONObject(index)?.optJSONObject("tabRenderer")?.optJSONObject("endpoint")
+            val url = endpoint?.optJSONObject("commandMetadata")?.optJSONObject("webCommandMetadata")?.optString("url")
+            if (url?.substringBefore('?')?.trimEnd('/')?.endsWith("/streams") == true) {
+                endpoint?.optJSONObject("browseEndpoint")?.optString("params")?.ifEmpty { null }
+                    ?: "EgdzdHJlYW1z8gYECgJ6AA%3D%3D"
+            } else null
+        }
         return ChannelInfo(
             id = id,
             title = title,
@@ -367,9 +379,13 @@ object InnerTube {
             banner = banner,
             meta = parts.joinToString(" · "),
             subscribed = isSubscribed(home),
-            videos = Page(videos.items.map { it.copy(channel = "", avatar = null) }, videos.continuation),
+            videos = parse(home, forChannel = true),
+            streamsParams = streamsParams,
         )
     }
+
+    fun channelStreams(id: String, params: String): Page =
+        parse(post("browse", JSONObject().put("browseId", id).put("params", params)), forChannel = true)
 
     /** Токен пункта «Не интересует» из меню карточки. */
     private fun notInterested(items: JSONArray?): String? {
@@ -579,14 +595,28 @@ object InnerTube {
         "engagementPanels"
     )
 
-    /** Прямые трансляции и предстоящие премьеры не показываем. */
-    private fun isLive(o: JSONObject): Boolean {
-        val s = o.toString()
-        return s.contains("LIVE_NOW") || s.contains("BADGE_STYLE_LIVE") || s.contains("\"style\":\"LIVE\"") ||
-            s.contains("UPCOMING")
+    private enum class Broadcast { VIDEO, LIVE, UPCOMING }
+
+    private fun broadcast(o: JSONObject): Broadcast {
+        val upcoming = o.has("upcomingEventData") || findWhere(o) {
+            it.optString("style").endsWith("UPCOMING") || it.optString("badgeStyle").endsWith("UPCOMING")
+        } != null
+        val live = findWhere(o) {
+            when (it.optString("style")) {
+                "LIVE", "LIVE_NOW", "BADGE_STYLE_LIVE", "BADGE_STYLE_LIVE_NOW", "BADGE_STYLE_TYPE_LIVE_NOW" -> true
+                else -> it.optString("badgeStyle") == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"
+            }
+        } != null || find(o, "thumbnailViewModel")?.let { thumbnail ->
+            findWhere(thumbnail) { it.optString("imageName") == "LIVE" } != null
+        } == true
+        return when {
+            live -> Broadcast.LIVE
+            upcoming -> Broadcast.UPCOMING
+            else -> Broadcast.VIDEO
+        }
     }
 
-    private fun parse(root: JSONObject): Page {
+    internal fun parse(root: JSONObject, forChannel: Boolean = false): Page {
         val out = LinkedHashMap<String, Video>()
         var cont: String? = null
 
@@ -596,7 +626,7 @@ object InnerTube {
                     for (key in VIDEO_KEYS) {
                         n.optJSONObject(key)?.let { fromRenderer(it) }?.let { out.putIfAbsent(it.id, it) }
                     }
-                    n.optJSONObject("lockupViewModel")?.let { fromLockup(it) }?.let { out.putIfAbsent(it.id, it) }
+                    n.optJSONObject("lockupViewModel")?.let { fromLockup(it, forChannel) }?.let { out.putIfAbsent(it.id, it) }
                     n.optJSONObject("channelRenderer")?.let { fromChannel(it) }?.let { out.putIfAbsent(it.id, it) }
                     for (key in PLAYLIST_KEYS) {
                         n.optJSONObject(key)?.let { fromPlaylist(it) }?.let { out.putIfAbsent(it.id, it) }
@@ -619,18 +649,22 @@ object InnerTube {
         }
 
         walk(root)
-        return Page(out.values.toList(), cont)
+        val items = if (forChannel) out.values.map { it.copy(channel = "", avatar = null) } else out.values.toList()
+        return Page(items, cont)
     }
 
     private fun fromRenderer(v: JSONObject): Video? {
         val id = v.optString("videoId").ifEmpty { return null }
-        if (isLive(v)) return null
+        val broadcast = broadcast(v)
+        if (broadcast == Broadcast.UPCOMING) return null
         val channel = (v.optJSONObject("ownerText")
             ?: v.optJSONObject("shortBylineText")
             ?: v.optJSONObject("longBylineText")).text()
+        val views = v.optJSONObject("viewCountText").text()
+        val shortViews = v.optJSONObject("shortViewCountText").text()
         val meta = listOf(
-            (v.optJSONObject("shortViewCountText") ?: v.optJSONObject("viewCountText")).text(),
-            v.optJSONObject("publishedTimeText").text(),
+            if (broadcast == Broadcast.LIVE) views.ifEmpty { shortViews } else shortViews.ifEmpty { views },
+            if (broadcast == Broadcast.LIVE) "" else v.optJSONObject("publishedTimeText").text(),
         ).filter { it.isNotBlank() }.joinToString(" · ")
             .ifEmpty { v.optJSONObject("videoInfo").text() } // в плейлистах: «1,2 млн просмотров • 2 года назад»
         val avatarArr = v.optJSONObject("channelThumbnailSupportedRenderers")
@@ -649,6 +683,7 @@ object InnerTube {
                 ?.let { find(it, "browseEndpoint") }?.optString("browseId")?.takeIf { it.isNotEmpty() },
             watched = find(v, "thumbnailOverlayResumePlaybackRenderer")?.optInt("percentDurationWatched") ?: 0,
             notInterestedToken = notInterested(v.optJSONObject("menu")?.let { findArray(it, "items") }),
+            live = broadcast == Broadcast.LIVE,
         )
     }
 
@@ -706,23 +741,24 @@ object InnerTube {
         )
     }
 
-    private fun fromLockup(l: JSONObject): Video? {
+    private fun fromLockup(l: JSONObject, forChannel: Boolean): Video? {
         if (l.optString("contentType") == "LOCKUP_CONTENT_TYPE_PLAYLIST") return lockupPlaylist(l)
         if (l.optString("contentType") != "LOCKUP_CONTENT_TYPE_VIDEO") return null
         val id = l.optString("contentId").ifEmpty { return null }
-        if (isLive(l)) return null
+        val broadcast = broadcast(l)
+        if (broadcast == Broadcast.UPCOMING) return null
         val md = l.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
-        val parts = mutableListOf<String>()
         val rows = md?.optJSONObject("metadata")
             ?.optJSONObject("contentMetadataViewModel")
             ?.optJSONArray("metadataRows")
-        if (rows != null) for (i in 0 until rows.length()) {
-            val ps = rows.optJSONObject(i)?.optJSONArray("metadataParts") ?: continue
-            for (j in 0 until ps.length()) {
-                val t = ps.optJSONObject(j)?.optJSONObject("text")?.optString("content").orEmpty()
-                if (t.isNotBlank()) parts += t
-            }
+        val metadata = (0 until (rows?.length() ?: 0)).mapNotNull { i ->
+            val row = rows?.optJSONObject(i)?.optJSONArray("metadataParts") ?: return@mapNotNull null
+            (0 until row.length()).mapNotNull { j ->
+                row.optJSONObject(j)?.optJSONObject("text")?.optString("content")?.takeIf { it.isNotBlank() }
+            }.takeIf { it.isNotEmpty() }
         }
+        val parts = metadata.flatten()
+        val meta = if (forChannel) metadata.lastOrNull().orEmpty() else parts.drop(1)
         val img = l.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
         val avatar = md?.optJSONObject("image")?.let { find(it, "avatarViewModel") }
             ?.optJSONObject("image")?.optJSONArray("sources")
@@ -730,7 +766,7 @@ object InnerTube {
             id = id,
             title = md?.optJSONObject("title")?.optString("content").orEmpty(),
             channel = parts.firstOrNull().orEmpty(),
-            meta = parts.drop(1).joinToString(" · "),
+            meta = meta.joinToString(" · "),
             duration = img?.let { findBadge(it) }.orEmpty(),
             thumb = pickThumb(img?.optJSONObject("image")?.optJSONArray("sources"), 640),
             avatar = pickThumb(avatar, 68),
@@ -738,6 +774,7 @@ object InnerTube {
                 ?.takeIf { it.isNotEmpty() },
             watched = img?.let { find(it, "thumbnailOverlayProgressBarViewModel") }?.optInt("startPercent") ?: 0,
             notInterestedToken = notInterested(findArray(l, "listItems")),
+            live = broadcast == Broadcast.LIVE,
         )
     }
 

@@ -1,5 +1,6 @@
 package by.hradovich.ytlite
 
+import androidx.media3.common.MimeTypes
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -15,6 +16,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -28,6 +30,8 @@ class AgeGateException(message: String) : Exception(message)
 /** Один поток: прямая ссылка и (если удалось) DASH-манифест для неё. */
 class Src(val url: String, val mpd: String?, val width: Int = 0, val height: Int = 0)
 
+class LiveManifest(val url: String, val mimeType: String)
+
 class Resolved(
     val videos: List<Src>,   // все качества; выбирает плеер
     val audio: Src?,
@@ -36,6 +40,7 @@ class Resolved(
     val thumb: String?,
     /** Насколько ролик громче эталона YouTube, дБ (playerConfig.audioConfig.loudnessDb). */
     val loudnessDb: Float? = null,
+    val live: List<LiveManifest> = emptyList(),
 ) {
     val portrait: Boolean get() = videos.firstOrNull()?.let { it.height > it.width } ?: false
 }
@@ -45,6 +50,7 @@ object Streams {
     private class Entry(val time: Long, val future: Future<Resolved>)
     private val cache = ConcurrentHashMap<String, Entry>()
     private const val TTL = 3L * 60 * 60 * 1000 // ссылки YouTube живут ~6 часов
+    private const val LIVE_TTL = 60_000L // завершившийся эфир должен заново определиться как запись
 
     /** Начать получение потоков заранее (по тапу на видео). */
     fun prefetch(id: String) {
@@ -59,17 +65,24 @@ object Streams {
         cache.remove(id)
     }
 
-    fun get(id: String): Resolved = try {
-        future(id).get()
-    } catch (e: ExecutionException) {
-        cache.remove(id)
-        throw (e.cause as? Exception) ?: e
+    fun get(id: String): Resolved {
+        val f = future(id)
+        return try {
+            f.get()
+        } catch (e: ExecutionException) {
+            cache.computeIfPresent(id) { _, entry -> entry.takeUnless { it.future === f } }
+            throw (e.cause as? Exception) ?: e
+        }
     }
 
     @Synchronized
     private fun future(id: String): Future<Resolved> {
         val now = System.currentTimeMillis()
-        cache[id]?.let { if (now - it.time < TTL) return it.future }
+        cache[id]?.let {
+            val live = it.future.isDone && runCatching { it.future.get().live.isNotEmpty() }.getOrDefault(false)
+            val ttl = if (live) LIVE_TTL else TTL
+            if (now - it.time < ttl) return it.future
+        }
         cache.entries.removeIf { now - it.value.time >= TTL }
         val f = pool.submit(Callable { resolve(id) })
         cache[id] = Entry(now, f)
@@ -102,6 +115,21 @@ object Streams {
             } catch (e2: Exception) {
                 throw AgeGateException(e2.message ?: Lang.str(R.string.err_unavailable))
             }
+        }
+        if (info.streamType == StreamType.LIVE_STREAM) {
+            val manifests = listOfNotNull(
+                info.dashMpdUrl?.takeIf { it.isNotBlank() }?.let { LiveManifest(it, MimeTypes.APPLICATION_MPD) },
+                info.hlsUrl?.takeIf { it.isNotBlank() }?.let { LiveManifest(it, MimeTypes.APPLICATION_M3U8) },
+            )
+            if (manifests.isEmpty()) throw IllegalStateException(Lang.str(R.string.err_no_streams))
+            return Resolved(
+                videos = emptyList(),
+                audio = null,
+                title = info.name,
+                uploader = info.uploaderName.orEmpty(),
+                thumb = info.thumbnails.maxByOrNull { it.width }?.url,
+                live = manifests,
+            )
         }
         val dur = info.duration
 

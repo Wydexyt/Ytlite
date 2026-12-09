@@ -113,6 +113,9 @@
     <string name="update_new">Новая версия YT Lite</string>
     <string name="video_hidden">Видео скрыто</string>
     <string name="videos">Видео</string>
+    <string name="channel_streams">Трансляции</string>
+    <string name="live">В эфире</string>
+    <string name="go_live">К эфиру</string>
     <string name="web_player">Веб-плеер YouTube · видео 18+</string>
     <string name="zoom_fill">Заполнить экран</string>
     <string name="zoom_fit">Исходный размер</string>

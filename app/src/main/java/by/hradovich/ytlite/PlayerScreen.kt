@@ -54,6 +54,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
     private lateinit var settings: ImageButton
     private lateinit var audioBtn: ImageButton
     private lateinit var chapterView: TextView
+    private lateinit var liveButton: TextView
     private var chapters: List<Pair<Long, String>> = emptyList()
     private var likeStatus = "INDIFFERENT"
     private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
@@ -83,6 +84,8 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
     private var forced: Int? = null
 
     private val playerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) = updateLiveButton()
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             view.keepScreenOn = isPlaying
         }
@@ -111,6 +114,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         settings = root.findViewById(R.id.settings)
         audioBtn = root.findViewById(R.id.audioOnly)
         chapterView = root.findViewById(R.id.chapter)
+        liveButton = root.findViewById(R.id.goLive)
         details = root.findViewById(R.id.details)
 
         // «Следующее» — из очереди или по автовоспроизведению, «Предыдущее» — в начало / к прошлому видео
@@ -122,6 +126,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
             settings.visibility = v
             audioBtn.visibility = v
+            updateLiveButton()
             hideBuiltInSettings()
             ticker.removeCallbacks(chapterTick)
             if (v == View.VISIBLE && chapters.isNotEmpty()) {
@@ -134,6 +139,12 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
             setPlayedAdMarkerColor(0xB3FFFFFF.toInt())
         }
         audioBtn.setOnClickListener { toggleAudioOnly() }
+        liveButton.setOnClickListener {
+            controller?.takeIf { it.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION) }?.let {
+                it.seekToDefaultPosition()
+                it.play()
+            }
+        }
         updateAudioBtn()
         hideBuiltInSettings()
 
@@ -185,6 +196,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         view.player = null
         overlay.player = null
         controller = null
+        updateLiveButton()
     }
 
     fun setExpanded(e: Boolean) {
@@ -205,6 +217,16 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         view.player = c
         overlay.player = c
         view.keepScreenOn = c.isPlaying
+        updateLiveButton()
+    }
+
+    private fun updateLiveButton() {
+        val c = controller
+        val live = c != null && c.isCurrentMediaItemLive && c.isCurrentMediaItemDynamic
+        liveButton.visibility = if (live && expanded && !pip && settings.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        val canSeek = live && c?.isCommandAvailable(Player.COMMAND_SEEK_TO_DEFAULT_POSITION) == true
+        liveButton.isEnabled = canSeek
+        liveButton.setText(if (canSeek) R.string.go_live else R.string.live)
     }
 
     /** Открыть видео (из ленты, ссылки, рекомендаций). */
@@ -244,8 +266,8 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
             return true
         }
         // запомнить, где остановились в предыдущем видео
-        c.currentMediaItem?.mediaId?.let { Prefs.saveResume(it, c.currentPosition, c.duration) }
-        val from = if (start > 0) start else Prefs.resumePosition(id)
+        if (!c.isCurrentMediaItemLive) c.currentMediaItem?.mediaId?.let { Prefs.saveResume(it, c.currentPosition, c.duration) }
+        val from = if (start > 0) start else Prefs.resumePosition(id).takeIf { it > 0 } ?: C.TIME_UNSET
         c.setMediaItem(
             MediaItem.Builder()
                 .setMediaId(id)
@@ -339,7 +361,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
     private fun share() {
         val id = detailsFor ?: return
         val title = current?.title
-        val pos = controller?.takeIf { it.currentMediaItem?.mediaId == id }?.currentPosition ?: 0
+        val pos = controller?.takeIf { it.currentMediaItem?.mediaId == id && !it.isCurrentMediaItemLive }?.currentPosition ?: 0
         if (pos < 5_000) {
             Share.video(act, id, title)
             return
@@ -1160,6 +1182,7 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         pip = on
         view.useController = !on
         if (on) view.hideController()
+        updateLiveButton()
         overlay.visibility = if (on) View.GONE else View.VISIBLE
         applyLayout()
     }

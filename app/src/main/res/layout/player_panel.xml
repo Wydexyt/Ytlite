@@ -61,6 +61,19 @@
             android:textColor="#FFFFFFFF"
             android:textSize="13sp"
             android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/goLive"
+            style="@style/Chip"
+            android:layout_gravity="top|start"
+            android:layout_marginStart="8dp"
+            android:layout_marginTop="4dp"
+            android:layout_height="44dp"
+            android:backgroundTint="#D9A10E28"
+            android:focusable="true"
+            android:text="@string/go_live"
+            android:textColor="#FFFFFFFF"
+            android:visibility="gone" />
     </FrameLayout>
 
     <FrameLayout

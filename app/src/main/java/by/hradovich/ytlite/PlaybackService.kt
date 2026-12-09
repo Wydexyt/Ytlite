@@ -15,6 +15,8 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
@@ -23,11 +25,14 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -38,6 +43,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
@@ -62,6 +68,21 @@ class PlaybackService : MediaSessionService() {
                 .setAllowCrossProtocolRedirects(true)
                 .setKeepPostFor302Redirects(true)
         ) { spec -> youtubeSpec(spec) }
+    }
+
+    private val liveDataSource = DefaultHttpDataSource.Factory().setUserAgent(Net.UA)
+    private val liveDashParser = object : DashManifestParser() {
+        override fun parse(uri: Uri, inputStream: InputStream): DashManifest {
+            val mpd = super.parse(uri, inputStream)
+            if (!mpd.dynamic || mpd.availabilityStartTimeMs == 0L) return mpd
+            // У прямых эфиров YouTube периоды DASH отсчитываются от Unix epoch.
+            return DashManifest(
+                0L, mpd.durationMs, mpd.minBufferTimeMs, mpd.dynamic, mpd.minUpdatePeriodMs,
+                mpd.timeShiftBufferDepthMs, mpd.suggestedPresentationDelayMs, mpd.publishTimeMs,
+                mpd.programInformation, mpd.utcTiming, mpd.serviceDescription, mpd.location,
+                List(mpd.periodCount) { mpd.getPeriod(it) },
+            )
+        }
     }
 
     override fun onCreate() {
@@ -230,15 +251,20 @@ class PlaybackService : MediaSessionService() {
     private fun refreshLinks(id: String) {
         val item = player.currentMediaItem ?: return
         val pos = player.currentPosition
+        val token = playToken
         Streams.invalidate(id)
         Net.io.execute {
             val r = runCatching { Streams.get(id) }.onFailure { ErrorLog.log("Повтор $id", it) }.getOrNull() ?: return@execute
             main.post {
-                if (player.currentMediaItem?.mediaId != id) return@post
+                if (instance !== this || token != playToken || player.currentMediaItem?.mediaId != id) return@post
                 resolved[id] = r
                 resolvedAt[id] = android.os.SystemClock.elapsedRealtime()
                 applyQuality(r)
-                player.setMediaItem(item, pos)
+                qualityFor = null
+                val oldMime = item.localConfiguration?.mimeType
+                val manifest = r.live.firstOrNull { it.mimeType == oldMime } ?: r.live.firstOrNull()
+                val newItem = withSource(item, manifest)
+                player.setMediaItem(newItem, if (manifest != null || oldMime != null) C.TIME_UNSET else pos)
                 player.prepare()
                 player.play()
             }
@@ -283,12 +309,18 @@ class PlaybackService : MediaSessionService() {
      */
     private fun selectQuality(): Boolean {
         val q = (if (onWifi()) Prefs.qualityWifi else Prefs.qualityMobile).takeIf { it > 0 } ?: Int.MAX_VALUE
-        val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
-        if (groups.isEmpty()) return false
-        fun h(g: androidx.media3.common.Tracks.Group) = g.getTrackFormat(0).let { minOf(it.width, it.height) }
-        val best = groups.filter { h(it) in 1..q }.maxByOrNull { h(it) } ?: groups.minByOrNull { h(it) } ?: return false
+        class Quality(val group: androidx.media3.common.TrackGroup, val index: Int, val height: Int)
+        val qualities = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
+            (0 until group.length).mapNotNull { index ->
+                val format = group.getTrackFormat(index)
+                val height = minOf(format.width, format.height)
+                if (height > 0 && group.isTrackSupported(index)) Quality(group.mediaTrackGroup, index, height) else null
+            }
+        }
+        val best = qualities.filter { it.height <= q }.maxByOrNull { it.height }
+            ?: qualities.minByOrNull { it.height } ?: return false
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(best.mediaTrackGroup, 0))
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(best.group, best.index))
             .build()
         return true
     }
@@ -301,14 +333,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun prepare(item: MediaItem): MediaItem {
         val id = item.mediaId
-        if (Prefs.sponsorBlock && !segments.containsKey(id)) {
+        val r = Streams.get(id)
+        if (r.live.isEmpty() && Prefs.sponsorBlock && !segments.containsKey(id)) {
             Net.io.execute { segments[id] = SponsorBlock.segments(id) }
         }
-        val r = Streams.get(id)
         resolved[id] = r
         resolvedAt[id] = android.os.SystemClock.elapsedRealtime()
-        return item.buildUpon()
-            .setUri("https://www.youtube.com/watch?v=$id")
+        return withSource(item, r.live.firstOrNull()).buildUpon()
             .setMediaMetadata(
                 item.mediaMetadata.buildUpon()
                     .setTitle(r.title)
@@ -319,12 +350,22 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
+    private fun withSource(item: MediaItem, manifest: LiveManifest?): MediaItem = item.buildUpon()
+        .setUri(manifest?.url ?: "https://www.youtube.com/watch?v=${item.mediaId}")
+        .setMimeType(manifest?.mimeType)
+        .build()
+
     private inner class YtSourceFactory : MediaSource.Factory {
         override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider) = this
         override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy) = this
-        override fun getSupportedTypes() = intArrayOf(C.CONTENT_TYPE_DASH, C.CONTENT_TYPE_OTHER)
+        override fun getSupportedTypes() = intArrayOf(C.CONTENT_TYPE_DASH, C.CONTENT_TYPE_HLS, C.CONTENT_TYPE_OTHER)
 
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            when (mediaItem.localConfiguration?.mimeType) {
+                MimeTypes.APPLICATION_M3U8 -> return HlsMediaSource.Factory(liveDataSource).createMediaSource(mediaItem)
+                MimeTypes.APPLICATION_MPD -> return DashMediaSource.Factory(liveDataSource)
+                    .setManifestParser(liveDashParser).createMediaSource(mediaItem)
+            }
             val r = resolved[mediaItem.mediaId] ?: throw IllegalStateException("not prepared")
             val parts = (r.videos + listOfNotNull(r.audio)).map { build(it, mediaItem) }
             return if (parts.size == 1) parts[0] else MergingMediaSource(true, true, *parts.toTypedArray())
@@ -389,6 +430,7 @@ class PlaybackService : MediaSessionService() {
         skipMessages.clear()
         if (!Prefs.sponsorBlock) return
         val id = player.currentMediaItem?.mediaId ?: return
+        if (player.isCurrentMediaItemLive || resolved[id]?.live?.isNotEmpty() == true) return
         val segs = segments[id]
         if (segs == null) {
             // сегменты ещё грузятся — попробуем чуть позже
@@ -411,6 +453,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun saveResume() {
         val id = player.currentMediaItem?.mediaId ?: return
+        if (player.isCurrentMediaItemLive || resolved[id]?.live?.isNotEmpty() == true) return
         Prefs.saveResume(id, player.currentPosition, player.duration)
     }
 
@@ -486,8 +529,26 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            val id = player.currentMediaItem?.mediaId
+        override fun onPlayerError(error: PlaybackException) {
+            val item = player.currentMediaItem
+            val id = item?.mediaId
+            if (player.isCurrentMediaItemLive && error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                player.seekToDefaultPosition()
+                player.prepare()
+                return
+            }
+            if (item != null && error is ExoPlaybackException && error.type == ExoPlaybackException.TYPE_SOURCE) {
+                val stream = resolved[item.mediaId]
+                val alternatives = stream?.live.orEmpty()
+                val fallback = alternatives.getOrNull(1)
+                if (fallback != null && item.localConfiguration?.mimeType == alternatives.first().mimeType) {
+                    applyQuality(stream)
+                    qualityFor = null
+                    player.setMediaItem(withSource(item, fallback), C.TIME_UNSET)
+                    player.prepare()
+                    return
+                }
+            }
             // в журнал — только если повтор со свежими ссылками невозможен (или уже не помог)
             if (id == null || !retryWithFreshLinks(id, error)) ErrorLog.log("Воспроизведение $id (${error.errorCodeName})", error)
         }
@@ -583,7 +644,8 @@ class PlaybackService : MediaSessionService() {
                 saveResume()
                 applyQuality(resolved[q.id])
                 qualityFor = null
-                player.setMediaItem(item, if (q.music) 0 else Prefs.resumePosition(q.id))
+                val from = if (q.music || resolved[q.id]?.live?.isNotEmpty() == true) C.TIME_UNSET else Prefs.resumePosition(q.id)
+                player.setMediaItem(item, from)
                 player.prepare()
                 player.play()
             }

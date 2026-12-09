@@ -30,6 +30,9 @@ class ChannelPage(private val act: MainActivity, parent: ViewGroup, private val 
     private var info: ChannelInfo? = null
     private var continuation: String? = null
     private var loading = false
+    private var streamsSelected = false
+    private var streamsPage: Page? = null
+    private var generation = 0
 
     init {
         view.findViewById<View>(R.id.back).setOnClickListener { act.closePage(this) }
@@ -51,8 +54,7 @@ class ChannelPage(private val act: MainActivity, parent: ViewGroup, private val 
                     info = it
                     view.findViewById<TextView>(R.id.topTitle).text = it.title
                     header.notifyItemInserted(0)
-                    videos.submit(it.videos.items)
-                    continuation = it.videos.continuation
+                    showPage(it.videos)
                 }.onFailure {
                     ErrorLog.log("Канал $id", it)
                     videos.submit(emptyList())
@@ -65,16 +67,62 @@ class ChannelPage(private val act: MainActivity, parent: ViewGroup, private val 
 
     override fun onResume() = videos.refreshProgress()
 
+    private fun showPage(page: Page) {
+        videos.submit(page.items)
+        continuation = page.continuation
+        message.setText(R.string.empty)
+        message.visibility = if (page.items.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun selectStreams(selected: Boolean) {
+        val channel = info ?: return
+        val params = channel.streamsParams ?: return
+        if (streamsSelected == selected && (loading || !selected || streamsPage != null)) return
+        streamsSelected = selected
+        val g = ++generation
+        loading = false
+        continuation = null
+        list.scrollToPosition(0)
+        header.notifyItemChanged(0)
+        val page = if (selected) streamsPage else channel.videos
+        if (page != null) {
+            showPage(page)
+            return
+        }
+
+        message.visibility = View.GONE
+        videos.showSkeleton()
+        loading = true
+        Net.io.execute {
+            val r = runCatching { InnerTube.channelStreams(id, params) }
+            act.runOnUiThread {
+                if (g != generation) return@runOnUiThread
+                loading = false
+                r.onSuccess {
+                    streamsPage = it
+                    showPage(it)
+                }.onFailure {
+                    ErrorLog.log("Трансляции канала $id", it)
+                    videos.submit(emptyList())
+                    message.text = act.errorText(R.string.channel_error, it)
+                    message.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
     private fun loadMore() {
         if (loading) return
         val token = continuation ?: return
+        val g = generation
         loading = true
         Net.io.execute {
-            val r = runCatching { InnerTube.more("browse", token) }
+            val r = runCatching { InnerTube.more("browse", token, forChannel = true) }
             act.runOnUiThread {
+                if (g != generation) return@runOnUiThread
                 loading = false
                 r.onSuccess {
-                    videos.append(it.items.map { v -> v.copy(channel = "", avatar = null) })
+                    videos.append(it.items)
                     continuation = it.continuation
                 }.onFailure { continuation = null }
             }
@@ -88,6 +136,8 @@ class ChannelPage(private val act: MainActivity, parent: ViewGroup, private val 
             val title: TextView = v.findViewById(R.id.chTitle)
             val meta: TextView = v.findViewById(R.id.chMeta)
             val subscribe: TextView = v.findViewById(R.id.chSubscribe)
+            val videoTab: TextView = v.findViewById(R.id.chVideoTab)
+            val streamsTab: TextView = v.findViewById(R.id.chStreamsTab)
         }
 
         override fun getItemCount() = if (info == null) 0 else 1
@@ -105,6 +155,15 @@ class ChannelPage(private val act: MainActivity, parent: ViewGroup, private val 
                 h.banner.load(i.banner) { crossfade(false) }
             }
             h.subscribe.bindSubscribe(i.id, i.subscribed)
+            h.streamsTab.visibility = if (i.streamsParams != null) View.VISIBLE else View.GONE
+            listOf(h.videoTab, h.streamsTab).forEachIndexed { index, tab ->
+                val streams = index == 1
+                val selected = streamsSelected == streams
+                tab.setBackgroundResource(if (selected) R.drawable.chip_selected else R.drawable.chip)
+                tab.setTextColor(act.getColor(if (selected) R.color.bg else R.color.text))
+                tab.isSelected = selected
+                tab.setOnClickListener { selectStreams(streams) }
+            }
         }
     }
 }

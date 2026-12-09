@@ -23,14 +23,14 @@ YT Lite is an unofficial YouTube client for Android with account sign-in: home, 
 - **Separate quality for Wi-Fi and mobile data** — e.g. 1080p at home and 480p on the go, no manual switching.
 - **Skips creators' sponsor segments** via [SponsorBlock](https://sponsor.ajay.app).
 - **Nothing runs in the background** while you're not watching: no background syncs, prefetching or notifications.
-- **Clean feeds:** no Shorts, live streams or premieres.
+- **Feeds without Shorts.** Live streams are available in the beta.
 - **Statistics** — how much you watched, how much in the background and how much data was saved.
 - **Small app** — about 3 MB versus well over a hundred for the official one.
 
 The interface is available in English and Russian.
 
 **What's missing**
-- Shorts, live streams, video downloads, playlists and Watch Later (for now).
+- Shorts, upcoming live streams and premieres, video downloads.
 - Age-restricted videos open in YouTube's web player as a fallback (no background playback).
 
 ## How it saves battery
