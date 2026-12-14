@@ -192,7 +192,7 @@ object SpotifyImport {
                 val created = if (duplicate) null else transfer.send(row, playlistId)
                 db.saved(batch, accountId, row, created)
                 publish(listOf(row.copy(state = MatchState.SAVED)))
-                if (row.entry.kind == SpotifyKind.TRACK && playlist.isEmpty()) {
+                if (row.entry.kind == SpotifyKind.TRACK && row.entry.playlist.isBlank()) {
                     main.post { if (Auth.active?.id == accountId) Likes.seen(requireNotNull(row.item).id, true) }
                 }
                 Thread.sleep(if (duplicate) 50L else 550L)
