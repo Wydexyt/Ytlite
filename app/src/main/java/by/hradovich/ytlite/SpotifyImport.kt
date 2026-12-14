@@ -125,12 +125,21 @@ object SpotifyImport {
 
     fun query(entry: SpotifyEntry) = listOf(entry.title, entry.artist.replace(';', ' ')).joinToString(" ").trim()
 
-    private fun find(entry: SpotifyEntry, query: String): List<SpotifyCandidate> =
-        SpotifyMatch.rank(entry, Music.search(query).flatMap { it.items })
+    private fun find(entry: SpotifyEntry, query: String, alwaysSearchGuest: Boolean = false): List<SpotifyCandidate> {
+        val region = Prefs.musicRegion
+        return SpotifyMatch.searchWithGuestFallback(
+            entry,
+            primary = { Music.searchLocal(query).flatMap { it.items } },
+            guest = if (region.isEmpty()) null else ({
+                Music.searchGuest(query, region, songsOnly = entry.kind == SpotifyKind.TRACK).flatMap { it.items }
+            }),
+            alwaysSearchGuest = alwaysSearchGuest,
+        )
+    }
 
     fun candidates(row: ImportRow, query: String, done: (List<MusicItem>?) -> Unit) {
         Net.io.execute {
-            val items = runCatching { find(row.entry, query).map { it.item } }.getOrNull()
+            val items = runCatching { find(row.entry, query, alwaysSearchGuest = true).map { it.item } }.getOrNull()
             main.post { if (rows.any { it === row }) done(items) }
         }
     }
@@ -154,8 +163,16 @@ object SpotifyImport {
     fun search() {
         val snapshot = rows
         runJob(ImportStep.SEARCHING) {
-            val pending = snapshot.filter { it.state == MatchState.PENDING }.groupBy { SpotifyData.source(it.entry) }
-            for (group in pending.values) {
+            val pending = snapshot.filter { it.state == MatchState.PENDING }.ifEmpty {
+                val retry = snapshot.filter { it.state == MatchState.MISSING || it.state == MatchState.REVIEW }
+                    .map { it.copy(state = MatchState.PENDING) }
+                if (retry.isNotEmpty()) {
+                    db.update(retry)
+                    publish(retry)
+                }
+                retry
+            }
+            for (group in pending.groupBy { SpotifyData.source(it.entry) }.values) {
                 if (stop) break
                 val entry = group.first().entry
                 val matches = find(entry, query(entry))

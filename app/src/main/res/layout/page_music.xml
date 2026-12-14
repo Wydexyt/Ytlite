@@ -27,6 +27,10 @@
                 android:text="@string/library" />
 
             <TextView
+                android:id="@+id/mRegion"
+                style="@style/Chip" />
+
+            <TextView
                 android:id="@+id/mSpotify"
                 style="@style/Chip"
                 android:text="@string/spotify_import" />

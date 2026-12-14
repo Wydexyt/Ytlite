@@ -223,4 +223,14 @@
     <string name="import_search_error">Поиск остановлен. Проверьте подключение и продолжите поиск.</string>
     <string name="import_save_error">Перенос остановлен. Проверьте подключение и аккаунт YouTube, затем продолжите перенос.</string>
     <string name="import_account_error">Вернитесь в аккаунт YouTube, с которым начали перенос.</string>
+    <string name="open_youtube_login_required">YouTube требует входа и проверки. Попробуйте открыть видео в официальном приложении.</string>
+    <string name="open_youtube_unavailable">YouTube не разрешил воспроизвести эту запись.</string>
+    <string name="music_catalog">Каталог · %1$s</string>
+    <string name="music_catalog_title">Дополнительный каталог YouTube Music</string>
+    <string name="music_catalog_off">Только обычная выдача</string>
+    <string name="music_versions">Найти другие версии</string>
+    <string name="music_unavailable_find">Недоступно · Найти другую версию</string>
+    <string name="music_youtube_more">Ещё на YouTube</string>
+    <string name="music_youtube_tracks">Записи на YouTube</string>
+    <string name="music_retry_unmatched">Повторить поиск спорных и ненайденных</string>
 </resources>

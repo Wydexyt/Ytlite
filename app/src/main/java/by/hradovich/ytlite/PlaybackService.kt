@@ -199,6 +199,14 @@ class PlaybackService : MediaSessionService() {
 
     private fun isVideoClient(c: MediaSession.ControllerInfo) = c.connectionHints.getBoolean(HINT_VIDEO, false)
 
+    private fun openFailure(error: Throwable, fallback: String): String = when (error) {
+        is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException ->
+            getString(R.string.open_youtube_login_required)
+        is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException ->
+            getString(R.string.open_youtube_unavailable)
+        else -> error.message ?: fallback
+    }
+
     private val callback = object : MediaSession.Callback {
         override fun onAddMediaItems(
             mediaSession: MediaSession,
@@ -236,7 +244,8 @@ class PlaybackService : MediaSessionService() {
                         player.clearMediaItems()
                         // 18+ со входом откроется в веб-плеере — сообщение не нужно
                         if (!(e is AgeGateException && Auth.loggedIn)) {
-                            Toast.makeText(this@PlaybackService, getString(R.string.open_failed, e.message), Toast.LENGTH_LONG).show()
+                            val reason = openFailure(e, getString(R.string.err_unavailable))
+                            Toast.makeText(this@PlaybackService, getString(R.string.open_failed, reason), Toast.LENGTH_LONG).show()
                         }
                         f.setException(e)
                     }
@@ -669,7 +678,7 @@ class PlaybackService : MediaSessionService() {
         val token = requests.begin()
         Streams.prefetch(q.id)
         Net.io.execute {
-            val item = runCatching {
+            val result = runCatching {
                 prepare(
                     MediaItem.Builder().setMediaId(q.id).setMediaMetadata(
                         MediaMetadata.Builder().setTitle(q.title).setArtist(q.channel.ifEmpty { null })
@@ -678,12 +687,13 @@ class PlaybackService : MediaSessionService() {
                             .build()
                     ).build()
                 )
-            }.onFailure { ErrorLog.log("Очередь ${q.id}", it) }.getOrNull()
+            }.onFailure { ErrorLog.log("Очередь ${q.id}", it) }
             main.post {
                 if (!requests.finish(token)) return@post
-                if (item == null) {
+                val item = result.getOrElse {
                     // не открылось (например, 18+) — дальше по очереди
-                    Toast.makeText(this, getString(R.string.open_failed, q.title), Toast.LENGTH_SHORT).show()
+                    val reason = openFailure(it, q.title)
+                    Toast.makeText(this, getString(R.string.open_failed, reason), Toast.LENGTH_LONG).show()
                     playNext(fromUser = false)
                     return@post
                 }

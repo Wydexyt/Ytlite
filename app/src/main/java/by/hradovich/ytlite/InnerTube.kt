@@ -95,7 +95,8 @@ object InnerTube {
         ?: (runCatching { YoutubeParsingHelper.getClientVersion() }.getOrNull() ?: FALLBACK_VERSION)
             .also { version = it }
 
-    private fun post(endpoint: String, body: JSONObject): JSONObject {
+    private fun post(endpoint: String, body: JSONObject, guestSearch: Boolean = false): JSONObject {
+        require(!guestSearch || endpoint == "search")
         val ver = clientVersion()
         body.put(
             "context", JSONObject().put(
@@ -112,9 +113,11 @@ object InnerTube {
             .header("User-Agent", Net.UA)
             .header("X-Youtube-Client-Name", "1")
             .header("X-Youtube-Client-Version", ver)
-        Auth.headers().forEach { (k, v) -> rb.header(k, v) }
-        Net.http.newCall(rb.build()).execute().use { r ->
-            Auth.merge(r.headers("Set-Cookie"))
+        if (!guestSearch) Auth.headers().forEach { (k, v) -> rb.header(k, v) }
+        val call = Net.http.newCall(rb.build())
+        if (guestSearch) call.timeout().timeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        call.execute().use { r ->
+            if (!guestSearch) Auth.merge(r.headers("Set-Cookie"))
             if (!r.isSuccessful) throw IOException(Lang.str(R.string.err_http, r.code))
             return JSONObject(r.body?.string().orEmpty())
         }
@@ -124,6 +127,8 @@ object InnerTube {
 
     /** Поиск: видео и каналы вперемешку, как в YouTube. */
     fun search(query: String): Page = parse(post("search", JSONObject().put("query", query)))
+
+    fun searchGuest(query: String): Page = parse(post("search", JSONObject().put("query", query), guestSearch = true))
 
     fun more(endpoint: String, token: String, exclude: String? = null, forChannel: Boolean = false): Page {
         val p = parse(post(endpoint, JSONObject().put("continuation", token)), forChannel)

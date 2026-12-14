@@ -26,11 +26,15 @@ import coil.transform.CircleCropTransformation
 
 /** Что делать по нажатию на трек, альбом, плейлист, исполнителя или микс. */
 object MusicNav {
+    private fun alternatives(act: MainActivity, item: MusicItem) =
+        act.openMusicVersions(listOf(item.title, item.artist).joinToString(" ").trim())
+
     fun open(act: MainActivity, item: MusicItem, list: List<MusicItem>? = null) {
         when (item.type) {
             MusicItem.Type.SONG -> {
                 // трек из списка (альбом, плейлист) — остальные в очередь; отдельный трек — «радио» по нему
-                val songs = list?.filter { it.type == MusicItem.Type.SONG }
+                if (!item.playable) return alternatives(act, item)
+                val songs = list?.filter { it.playable }
                 if (songs != null && songs.size > 1) playTracks(act, songs.map { it.toQueue() }, songs.indexOf(item).coerceAtLeast(0))
                 else playSong(act, item.toQueue(), item.playlistId)
             }
@@ -111,12 +115,15 @@ object MusicNav {
     /** Долгий тап по треку: в очередь, лайк. */
     fun menu(anchor: View, item: MusicItem) {
         if (item.type != MusicItem.Type.SONG) return
+        val act = anchor.context as? MainActivity ?: return
+        if (!item.playable) return alternatives(act, item)
         val m = PopupMenu(anchor.context, anchor)
         val liked = Likes.liked(item.id, item.liked)
         m.menu.add(0, 4, 0, if (liked) R.string.unlike else R.string.like)
         m.menu.add(0, 1, 0, R.string.play_next)
         m.menu.add(0, 2, 1, R.string.add_to_queue)
         m.menu.add(0, 3, 2, R.string.share)
+        m.menu.add(0, 5, 3, R.string.music_versions)
         m.setOnMenuItemClickListener {
             val q = item.toQueue()
             when (it.itemId) {
@@ -127,7 +134,8 @@ object MusicNav {
                     Toast.makeText(anchor.context, if (it.itemId == 1) R.string.queued_next else R.string.queued, Toast.LENGTH_SHORT).show()
                 }
                 3 -> Share.video(anchor.context, item.id, item.title)
-                4 -> (anchor.context as? android.app.Activity)?.let { a -> toggleLike(a, item.id, liked) }
+                4 -> toggleLike(act, item.id, liked)
+                5 -> alternatives(act, item)
             }
             true
         }
@@ -186,7 +194,7 @@ class MusicSectionsAdapter(private val act: MainActivity) : RecyclerView.Adapter
 
     private fun bindLike(v: View, item: MusicItem) {
         val btn = v.findViewById<ImageButton>(R.id.mrLike)
-        if (item.type != MusicItem.Type.SONG) {
+        if (!item.playable) {
             btn.visibility = View.GONE
             return
         }
@@ -236,9 +244,12 @@ class MusicSectionsAdapter(private val act: MainActivity) : RecyclerView.Adapter
         }
     }
 
+    private fun description(item: MusicItem) =
+        if (item.type == MusicItem.Type.SONG && !item.playable) act.getString(R.string.music_unavailable_find) else item.subtitle
+
     private fun bindRow(v: View, item: MusicItem, section: List<MusicItem>) {
         v.findViewById<TextView>(R.id.mrTitle).text = item.title
-        v.findViewById<TextView>(R.id.mrSub).text = item.subtitle
+        v.findViewById<TextView>(R.id.mrSub).text = description(item)
         bindCover(v.findViewById(R.id.mrThumb), item, 10, 48)
         v.setOnClickListener { MusicNav.open(act, item, section) }
         v.setOnLongClickListener { MusicNav.menu(it, item); true }
@@ -254,7 +265,7 @@ class MusicSectionsAdapter(private val act: MainActivity) : RecyclerView.Adapter
             val item = items[position]
             val v = h.itemView
             v.findViewById<TextView>(R.id.mcTitle).text = item.title
-            v.findViewById<TextView>(R.id.mcSub).text = item.subtitle
+            v.findViewById<TextView>(R.id.mcSub).text = description(item)
             bindCover(v.findViewById(R.id.mcThumb), item, 44, 140)
             v.setOnClickListener { MusicNav.open(act, item) }
             v.setOnLongClickListener { MusicNav.menu(it, item); true }
@@ -307,6 +318,7 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
     private val progress: ProgressBar = root.findViewById(R.id.mProgress)
     private val message: TextView = root.findViewById(R.id.mMessage)
     private val chips = listOf<TextView>(root.findViewById(R.id.mHome), root.findViewById(R.id.mLibrary))
+    private val region = root.findViewById<TextView>(R.id.mRegion)
     private val adapter = MusicSectionsAdapter(act)
     private val cache = arrayOfNulls<List<MusicSection>>(2)
     private var selected = 0
@@ -321,6 +333,8 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
         list.adapter = adapter
         chips.forEachIndexed { i, c -> c.setOnClickListener { select(i) } }
         root.findViewById<View>(R.id.mSpotify).setOnClickListener { act.openSpotifyImport() }
+        region.setOnClickListener { chooseRegion() }
+        regionLabel()
         mark()
         refresh.setColorSchemeColors(0xFFFF0033.toInt())
         refresh.setProgressBackgroundColorSchemeColor(0xFF272727.toInt())
@@ -334,6 +348,31 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
     fun libraryChanged() {
         cache[1] = null
         if (loaded && selected == 1) show(1, pull = true)
+    }
+
+    private fun regionLabel() {
+        region.text = act.getString(R.string.music_catalog, Prefs.musicRegion.ifEmpty { "—" })
+    }
+
+    private fun chooseRegion() {
+        val codes = listOf("", "US", "GB", "JP", "KR", "DE", "FR", "PL", "CA", "UA", "KZ", "RU",
+            "IN", "BR", "TR", "IT", "ES", "MX", "AU", "TW")
+        val locale = act.resources.configuration.locales[0]
+        val labels = codes.map {
+            if (it.isEmpty()) act.getString(R.string.music_catalog_off)
+            else java.util.Locale("", it).getDisplayCountry(locale) + " · " + it
+        }
+        AlertDialog.Builder(act).setTitle(R.string.music_catalog_title)
+            .setSingleChoiceItems(labels.toTypedArray(), codes.indexOf(Prefs.musicRegion)) { dialog, index ->
+                dialog.dismiss()
+                if (codes[index] != Prefs.musicRegion) {
+                    Prefs.musicRegion = codes[index]
+                    regionLabel()
+                    cache[0] = null
+                    if (selected == 0) show(0)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null).show()
     }
 
     private fun mark() = chips.forEachIndexed { k, c ->
@@ -362,6 +401,7 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
     }
 
     private fun show(i: Int, pull: Boolean = false) {
+        val g = ++gen
         message.visibility = View.GONE
         if (!pull) refresh.isRefreshing = false
         cache[i]?.let {
@@ -380,7 +420,6 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
             adapter.submit(emptyList())
             progress.visibility = View.VISIBLE
         }
-        val g = ++gen
         Net.io.execute {
             val r = runCatching {
                 // «Понравившаяся музыка» приходит в плейлистах сама, с обложкой
@@ -413,6 +452,8 @@ class MusicPageView(
     private val browseId: String?,
     private val type: MusicItem.Type?,
     private val query: String? = null,
+    private val versions: Boolean = false,
+    private val youtubeOnly: Boolean = false,
 ) : AppPage {
     override val view: View = LayoutInflater.from(act).inflate(R.layout.page_channel, parent, false)
     private val list: RecyclerView = view.findViewById(R.id.list)
@@ -428,11 +469,22 @@ class MusicPageView(
             act.closePage(this)
         }
         view.findViewById<TextView>(R.id.topTitle).text = query.orEmpty()
+        if (query != null && !versions) view.findViewById<View>(R.id.musicYouTube).apply {
+            visibility = View.VISIBLE
+            setOnClickListener { act.openMusicVersions(query, youtubeOnly = true) }
+        }
         list.layoutManager = LinearLayoutManager(act)
         list.adapter = ConcatAdapter(header, sections)
         Net.io.execute {
             val r = runCatching {
-                if (query != null) MusicPage("", "", null, Music.search(query), emptyList()) else Music.page(browseId!!)
+                if (query == null) Music.page(browseId!!, type = type)
+                else {
+                    val results = if (!youtubeOnly) Music.search(query, versions) else {
+                        val items = Music.youtubeTracks(query)
+                        if (items.isEmpty()) emptyList() else listOf(MusicSection(act.getString(R.string.music_youtube_tracks), items, true))
+                    }
+                    MusicPage("", "", null, results, emptyList())
+                }
             }.onFailure { ErrorLog.log("Музыка: ${browseId ?: query}", it) }
             act.runOnUiThread {
                 progress.visibility = View.GONE
@@ -472,15 +524,16 @@ class MusicPageView(
     /** В альбоме у треков нет своих обложек — подставляем обложку альбома. */
     private fun withCover(m: MusicItem): MusicItem {
         val p = page ?: return m
-        return if (m.thumb == null && m.type == MusicItem.Type.SONG && p.cover != null)
-            MusicItem(m.type, m.id, m.title, m.subtitle.ifEmpty { p.subtitle.substringBefore(" · ") }, p.cover, m.playlistId)
+        return if (m.type == MusicItem.Type.SONG && (m.thumb == null || m.subtitle.isBlank()))
+            MusicItem(m.type, m.id, m.title, m.subtitle.ifEmpty { p.subtitle.substringBefore(" · ") },
+                m.thumb ?: p.cover, m.playlistId, m.liked)
         else m
     }
 
     /** Длинный плейлист («Понравившаяся музыка» и т. п.): догружаем остальное в фоне, порциями. */
-    private fun loadRest(first: String) {
+    private fun loadRest(first: MusicCursor) {
         Net.io.execute {
-            var token: String? = first
+            var token: MusicCursor? = first
             var guard = 0
             while (token != null && guard++ < 30 && !closed) {
                 val r = runCatching { Music.more(token!!) }.onFailure { ErrorLog.log("Музыка: продолжение", it) }.getOrNull() ?: break
@@ -491,9 +544,10 @@ class MusicPageView(
                     val i = shown.indexOfFirst { it.list && it.items.any { m -> m.type == MusicItem.Type.SONG } }
                     if (i < 0) return@runOnUiThread
                     val s = shown[i]
-                    val add = items.map { withCover(it) }.filter { a -> s.items.none { it.id == a.id } }
+                    val add = items.map { withCover(it) }.filter { a -> a.id.isBlank() || s.items.none { it.id == a.id } }
+                    if (add.isEmpty()) return@runOnUiThread
                     shown = shown.toMutableList().also { it[i] = MusicSection(s.title, s.items + add, true, s.moreId) }
-                    tracks = tracks + add.filter { it.type == MusicItem.Type.SONG }.map { it.toQueue(page?.cover) }
+                    tracks = tracks + add.filter { it.playable }.map { it.toQueue(page?.cover) }
                     sections.submit(shown)
                 }
             }

@@ -7,6 +7,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class MusicItem(
@@ -20,8 +22,15 @@ class MusicItem(
 ) {
     enum class Type { SONG, ALBUM, PLAYLIST, ARTIST, MIX }
 
-    fun toQueue(cover: String? = null) = QItem(id, title, subtitle.substringBefore(" • "), thumb ?: cover, music = true)
+    val playable get() = type == Type.SONG && id.isNotBlank()
+    val artist get() = subtitle.split(" • ").dropWhile {
+        it.lowercase() in setOf("song", "track", "песня", "композиция", "трек", "video", "видео", "клип")
+    }.firstOrNull().orEmpty()
+    fun toQueue(cover: String? = null) = QItem(id, title, artist, thumb ?: cover, music = true)
 }
+
+/** Токены личного и публичного каталогов нельзя передавать друг другу. */
+data class MusicCursor(val local: String?, val guest: String?, val region: String, val album: Boolean)
 
 class MusicSection(
     val title: String,
@@ -42,7 +51,7 @@ class MusicPage(
     val allTracksId: String? = null, // исполнитель: плейлист со всеми треками
     val savePlaylistId: String? = null, // альбом/плейлист: что сохранять в библиотеку
     val saved: Boolean = false,
-    val continuation: String? = null, // длинный плейлист: продолжение списка треков
+    val continuation: MusicCursor? = null,
 )
 
 /** Что лайкнуто в этой сессии (и что YouTube Music пометил лайкнутым) — для кнопок в строках и в плеере. */
@@ -78,7 +87,12 @@ object Music {
         ?: (runCatching { YoutubeParsingHelper.getYoutubeMusicClientVersion() }.getOrNull() ?: FALLBACK_VERSION)
             .also { version = it }
 
-    fun post(endpoint: String, body: JSONObject, query: String = "", accountId: String? = null): JSONObject {
+    fun post(endpoint: String, body: JSONObject, query: String = "", accountId: String? = null): JSONObject =
+        request(endpoint, body, query, accountId)
+
+    private fun request(endpoint: String, body: JSONObject, query: String = "",
+                        accountId: String? = null, region: String? = null): JSONObject {
+        require(region == null || (accountId == null && region.isNotEmpty() && endpoint in setOf("search", "browse")))
         val ver = clientVersion()
         body.put(
             "context", JSONObject().put(
@@ -86,7 +100,7 @@ object Music {
                     .put("clientName", "WEB_REMIX")
                     .put("clientVersion", ver)
                     .put("hl", Lang.hl)
-                    .put("gl", Lang.gl)
+                    .put("gl", region ?: Lang.gl)
             )
         )
         val rb = Request.Builder()
@@ -97,14 +111,16 @@ object Music {
             .header("X-Youtube-Client-Version", ver)
             .header("Referer", "$ORIGIN/")
         // При длительном переносе пользователь мог сменить аккаунт между запросами.
-        val (requestAccount, headers) = synchronized(Auth) {
+        val (requestAccount, headers) = if (region != null) null to emptyMap() else synchronized(Auth) {
             val id = Auth.active?.id
             if (accountId != null && (id != accountId || !Auth.loggedIn)) throw IOException()
             id to Auth.headers(ORIGIN)
         }
         headers.forEach { (k, v) -> rb.header(k, v) }
-        Net.http.newCall(rb.build()).execute().use { r ->
-            synchronized(Auth) {
+        val call = Net.http.newCall(rb.build())
+        if (region != null) call.timeout().timeout(6, TimeUnit.SECONDS)
+        call.execute().use { r ->
+            if (region == null) synchronized(Auth) {
                 if (Auth.active?.id == requestAccount) Auth.merge(r.headers("Set-Cookie"))
             }
             if (!r.isSuccessful) throw IOException(Lang.str(R.string.err_http, r.code))
@@ -135,9 +151,53 @@ object Music {
 
     // ---------- главная, поиск, библиотека, страницы ----------
 
-    fun home(): List<MusicSection> = sections(post("browse", JSONObject().put("browseId", "FEmusic_home")))
+    private val guests = Executors.newFixedThreadPool(2)
 
-    fun search(q: String): List<MusicSection> = sections(post("search", JSONObject().put("query", q)))
+    /** Дополнительная выдача не должна блокировать рабочие потоки Net.io или ломать обычную. */
+    private fun <T : Any> catalogs(region: String, local: () -> T?, guest: (String) -> T): Pair<T?, T?> {
+        if (region.isEmpty()) return local() to null
+        val future = guests.submit<T> { guest(region) }
+        val first = runCatching { local() }
+        val extra = runCatching { future.get(if (first.getOrNull() == null) 7L else 3L, TimeUnit.SECONDS) }
+        if (extra.isFailure) future.cancel(true)
+        if (first.getOrNull() == null && extra.isFailure) throw first.exceptionOrNull() ?: IOException(extra.exceptionOrNull())
+        return first.getOrNull() to extra.getOrNull()
+    }
+
+    fun home(): List<MusicSection> {
+        fun load(region: String?) = sections(request("browse", JSONObject().put("browseId", "FEmusic_home"),
+            region = region), trackLikes = region == null)
+        val (local, extra) = catalogs(Prefs.musicRegion, { load(null) }, ::load)
+        return MusicCatalog.merge(local.orEmpty(), extra.orEmpty())
+    }
+
+    internal fun searchLocal(q: String) = sections(post("search", JSONObject().put("query", q)))
+
+    internal fun searchGuest(q: String, region: String, songsOnly: Boolean = false): List<MusicSection> {
+        val body = JSONObject().put("query", q)
+        // Фильтр «Композиции» возвращает альбом и длительность вместо числа прослушиваний.
+        if (songsOnly) body.put("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D")
+        return sections(request("search", body, region = region), trackLikes = false)
+    }
+
+    fun search(q: String, versions: Boolean = false): List<MusicSection> {
+        val result = runCatching {
+            val (local, extra) = catalogs(Prefs.musicRegion, { searchLocal(q) }, { searchGuest(q, it) })
+            MusicCatalog.merge(local.orEmpty(), extra.orEmpty())
+        }
+        val music = result.getOrDefault(emptyList())
+        if (!versions && music.any { s -> s.items.any { it.playable } }) return music
+        val other = runCatching { youtubeTracks(q) }.getOrNull()
+        if (other.isNullOrEmpty()) return result.getOrThrow()
+        return MusicCatalog.merge(music, listOf(MusicSection(Lang.str(R.string.music_youtube_tracks), other, true)))
+    }
+
+    fun youtubeTracks(q: String): List<MusicItem> = InnerTube.searchGuest(q).items.asSequence()
+        .filterNot { it.isChannel || it.isPlaylist || it.live || it.id.isBlank() }
+        .distinctBy { it.id }.take(20)
+        .map { MusicItem(MusicItem.Type.SONG, it.id, it.title,
+            listOf(it.channel, it.duration).filter(String::isNotBlank).joinToString(" • "), it.thumb) }
+        .toList()
 
     /** Библиотека: понравившиеся треки, плейлисты, альбомы, исполнители. */
     fun library(): List<MusicSection> {
@@ -155,30 +215,48 @@ object Music {
     }
 
     /** Альбом, плейлист или исполнитель. */
-    fun page(browseId: String, accountId: String? = null): MusicPage {
-        val j = post("browse", JSONObject().put("browseId", browseId), accountId = accountId)
-        val h = HEADERS.firstNotNullOfOrNull { find(j, it) }
+    fun page(browseId: String, accountId: String? = null, type: MusicItem.Type? = null): MusicPage {
+        fun load(region: String?) = request("browse", JSONObject().put("browseId", browseId),
+            accountId = if (region == null) accountId else null, region = region)
+        val region = if (publicPage(browseId)) Prefs.musicRegion else ""
+        val (local, extra) = catalogs(region, { load(null) }, ::load)
+        val j = local ?: JSONObject()
+        val localHeader = HEADERS.firstNotNullOfOrNull { find(j, it) }
+        val guestHeader = HEADERS.firstNotNullOfOrNull { find(extra, it) }
+        val h = localHeader ?: guestHeader
         val title = h?.optJSONObject("title").text()
         val strap = h?.optJSONObject("straplineTextOne").text()
         val sub = listOf(strap, h?.optJSONObject("subtitle").text(), h?.optJSONObject("secondSubtitle").text())
             .filter { !it.isNullOrBlank() }.joinToString(" · ")
         val cover = thumb(h?.optJSONObject("thumbnail") ?: h?.optJSONObject("foregroundThumbnail"), 544)
         val sub0 = find(j, "subscribeButtonRenderer")
-        val save = saveInfo(j, h, browseId)
-        val secs = sections(j)
+        // Гостевая шапка содержит ID альбома, но ничего не говорит о состоянии библиотеки.
+        val save = saveInfo(j, localHeader, browseId) ?: guestHeader?.let {
+            find(it, "watchEndpoint")?.optString("playlistId")?.takeIf { id -> id.startsWith("OLAK") }?.let { id -> id to false }
+        }
+        val primary = sections(j)
+        val guest = extra?.let { sections(it, trackLikes = false) }.orEmpty()
+        val album = type == MusicItem.Type.ALBUM || browseId.startsWith("MPRE") || browseId.startsWith("VLOLAK")
+        val secs = MusicCatalog.merge(primary, guest, album)
         // у треков альбома нет своих обложек и исполнителя — берём из шапки
-        val tracks = secs.filter { it.list }.flatMap { it.items }.filter { it.type == MusicItem.Type.SONG }
-            .map { QItem(it.id, it.title, it.subtitle.substringBefore(" • ").ifEmpty { strap.orEmpty() }, it.thumb ?: cover, music = true) }
-        val songs = secs.firstOrNull { it.list && it.items.any { i -> i.type == MusicItem.Type.SONG } }
+        val tracks = secs.filter { it.list }.flatMap { it.items }.filter { it.playable }
+            .map { QItem(it.id, it.title, it.artist.ifEmpty { strap.orEmpty() }, it.thumb ?: cover, music = true) }
+        fun songs(list: List<MusicSection>) = list.firstOrNull { it.list && it.items.any { i -> i.type == MusicItem.Type.SONG } }
+        val firstSongs = songs(secs)
+        val continuation = nextCursor(songs(primary)?.continuation, songs(guest)?.continuation, region, album)
         return MusicPage(
             title, sub, cover, secs, tracks,
             channelId = sub0?.optString("channelId")?.ifEmpty { null }, subscribed = sub0?.optBoolean("subscribed") == true,
-            allTracksId = songs?.moreId?.takeIf { it != browseId },
+            allTracksId = firstSongs?.moreId?.takeIf { it != browseId },
             savePlaylistId = save?.first,
             saved = save?.second == true,
-            continuation = songs?.continuation,
+            continuation = continuation,
         )
     }
+
+    // Системные страницы («Мне нравится», история, медиатека и т. п.) остаются в аккаунте.
+    internal fun publicPage(id: String) = listOf("MPRE", "UC", "VLOLAK", "VLRDCLAK", "VLART")
+        .any { id.startsWith(it) }
 
     /** Что сохранять в библиотеку и сохранено ли уже: кнопка-лайк в шапке альбома или плейлиста. */
     private fun saveInfo(j: JSONObject, h: JSONObject?, browseId: String): Pair<String, Boolean>? {
@@ -201,15 +279,32 @@ object Music {
         post(if (save) "like/like" else "like/removelike", JSONObject().put("target", JSONObject().put("playlistId", playlistId)))
     }
 
-    /** Продолжение длинного списка: новые треки и следующий токен. */
-    fun more(token: String): Pair<List<MusicItem>, String?> {
+    private fun nextCursor(local: String?, guest: String?, region: String, album: Boolean): MusicCursor? =
+        if (local == null && guest == null) null else MusicCursor(local, guest, region, album)
+
+    fun more(cursor: MusicCursor): Pair<List<MusicItem>, MusicCursor?> {
+        val (local, guest) = catalogs(if (cursor.guest == null) "" else cursor.region,
+            { cursor.local?.let { moreItems(it, null) } },
+            { moreItems(requireNotNull(cursor.guest), it) })
+        val primary = local?.first.orEmpty()
+        val extra = guest?.first.orEmpty()
+        val items = if (extra.isEmpty()) primary else MusicCatalog.merge(
+            listOf(MusicSection("", primary, true)), listOf(MusicSection("", extra, true)), album = cursor.album
+        ).flatMap { it.items }
+        val next = nextCursor(if (local == null) cursor.local else local.second,
+            if (guest == null) cursor.guest else guest.second, cursor.region, cursor.album)
+        return items to next.takeUnless { it == cursor }
+    }
+
+    private fun moreItems(token: String, region: String?): Pair<List<MusicItem>, String?> {
         // старый формат продолжений — в параметрах ссылки, новый — в теле запроса
         val j = if (token.startsWith("ctoken:")) {
             val t = java.net.URLEncoder.encode(token.removePrefix("ctoken:"), "UTF-8")
-            post("browse", JSONObject(), "&ctoken=$t&continuation=$t&type=next")
-        } else post("browse", JSONObject().put("continuation", token))
+            request("browse", JSONObject(), "&ctoken=$t&continuation=$t&type=next", region = region)
+        } else request("browse", JSONObject().put("continuation", token), region = region)
         val items = ArrayList<MusicItem>()
-        walk(j) { o -> o.optJSONObject("musicResponsiveListItemRenderer")?.let { responsive(it) }?.let { items += it } }
+        walk(j) { o -> o.optJSONObject("musicResponsiveListItemRenderer")
+            ?.let { responsive(it, trackLikes = region == null) }?.let { items += it } }
         return items to nextToken(j)
     }
 
@@ -222,7 +317,7 @@ object Music {
         while (token != null && out.size < limit && guard++ < 30) {
             val (items, next) = more(token)
             if (items.isEmpty()) break
-            out += items.filter { it.type == MusicItem.Type.SONG }.map { it.toQueue(p.cover) }
+            out += items.filter { it.playable }.map { it.toQueue(p.cover) }
             token = next
         }
         return out.distinctBy { it.id }
@@ -280,14 +375,27 @@ object Music {
     )
 
     /** Полки страницы: карусели (карточки) и списки (треки). */
-    fun sections(root: JSONObject): List<MusicSection> {
+    fun sections(root: JSONObject, trackLikes: Boolean = true): List<MusicSection> {
         val out = ArrayList<MusicSection>()
+        // В новой выдаче каждая строка может лежать в отдельном itemSectionRenderer.
+        val rows = ArrayList<MusicItem>()
+        fun flushRows() {
+            if (rows.isEmpty()) return
+            out += MusicSection("", rows.toList(), list = true)
+            rows.clear()
+        }
         fun visit(n: Any?) {
             when (n) {
                 is JSONObject -> {
                     for (k in SHELVES) {
                         val r = n.optJSONObject(k) ?: continue
-                        shelf(k, r)?.let { out += it }
+                        flushRows()
+                        shelf(k, r, trackLikes)?.let { out += it }
+                        if (k == "musicCardShelfRenderer") visit(r.optJSONArray("contents"))
+                        return
+                    }
+                    n.optJSONObject("musicResponsiveListItemRenderer")?.let {
+                        responsive(it, trackLikes)?.let(rows::add)
                         return
                     }
                     val keys = n.keys()
@@ -300,10 +408,11 @@ object Music {
             }
         }
         visit(root)
+        flushRows()
         return out
     }
 
-    private fun shelf(kind: String, r: JSONObject): MusicSection? {
+    private fun shelf(kind: String, r: JSONObject, trackLikes: Boolean): MusicSection? {
         if (kind == "musicCardShelfRenderer") {
             // «Лучший результат» в поиске
             val nav = r.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optJSONObject("navigationEndpoint")
@@ -317,7 +426,7 @@ object Music {
         val items = (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             o.optJSONObject("musicTwoRowItemRenderer")?.let { twoRow(it) }
-                ?: o.optJSONObject("musicResponsiveListItemRenderer")?.let { responsive(it) }
+                ?: o.optJSONObject("musicResponsiveListItemRenderer")?.let { responsive(it, trackLikes) }
         }
         if (items.isEmpty()) return null
         val list = kind == "musicShelfRenderer" || kind == "musicPlaylistShelfRenderer" ||
@@ -336,26 +445,35 @@ object Music {
         return fromNav(nav, r.optJSONObject("title").text(), r.optJSONObject("subtitle").text(), thumb(r.optJSONObject("thumbnailRenderer")))
     }
 
-    private fun responsive(r: JSONObject): MusicItem? {
+    private fun responsive(r: JSONObject, trackLikes: Boolean = true): MusicItem? {
         val cols = r.optJSONArray("flexColumns") ?: JSONArray()
         fun col(i: Int) = cols.optJSONObject(i)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text").text()
         val title = col(0)
-        val sub = (1 until cols.length()).map { col(it) }.filter { it.isNotBlank() }.joinToString(" • ")
+        val sub = (1 until cols.length()).map { col(it) }
+            .filter { it.isNotBlank() && !playCount.matches(it) }.joinToString(" • ")
         val th = thumb(r.optJSONObject("thumbnail"), 120)
+        val unavailable = r.optString("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT" ||
+            !r.optBoolean("isPlayable", true)
+        if (unavailable && title.isNotBlank()) return MusicItem(MusicItem.Type.SONG, "", title, sub, th)
         val vid = r.optJSONObject("playlistItemData")?.optString("videoId")?.ifEmpty { null }
             ?: find(r.optJSONObject("overlay"), "watchEndpoint")?.optString("videoId")?.ifEmpty { null }
             ?: cols.optJSONObject(0)?.let { find(it, "watchEndpoint") }?.optString("videoId")?.ifEmpty { null }
         if (vid != null) {
-            val liked = find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
+            val liked = trackLikes && find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
             if (liked) Likes.seen(vid, true)
             val duration = r.optJSONArray("fixedColumns")?.optJSONObject(0)
                 ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text").text()
             val subtitle = if (duration.contains(':') && !sub.endsWith(duration) && sub.isNotBlank()) "$sub • $duration" else sub
             return MusicItem(MusicItem.Type.SONG, vid, title, subtitle, th, liked = liked)
         }
-        val nav = r.optJSONObject("navigationEndpoint") ?: return null
-        return fromNav(nav, title, sub, th)
+        val item = r.optJSONObject("navigationEndpoint")?.let { fromNav(it, title, sub, th) }
+        if (item != null) return item
+        // У некоторых скрытых записей в альбоме остаются только номер и название.
+        return if (title.isNotBlank() && (r.has("playlistItemData") || r.has("index")))
+            MusicItem(MusicItem.Type.SONG, "", title, sub, th) else null
     }
+
+    private val playCount = Regex("""[0-9].*\s(?:plays?|views?|прослушивани[йея]|просмотр(?:а|ов)?)""", RegexOption.IGNORE_CASE)
 
     private fun fromNav(nav: JSONObject, title: String, sub: String, th: String?): MusicItem? {
         nav.optJSONObject("watchEndpoint")?.let { w ->

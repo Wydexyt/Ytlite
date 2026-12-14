@@ -466,6 +466,11 @@ class MainActivity : Activity() {
 
     fun openSpotifyImport() = openPage(SpotifyPage(this, pagesBox))
 
+    fun openMusicVersions(text: String, youtubeOnly: Boolean = false) {
+        if (music.visible) music.hide()
+        openPage(MusicPageView(this, pagesBox, null, null, query = text, versions = true, youtubeOnly = youtubeOnly))
+    }
+
     fun pickSpotifyFile() {
         val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)

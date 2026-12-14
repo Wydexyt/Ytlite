@@ -323,10 +323,12 @@ class SpotifyPage(private val act: MainActivity, parent: ViewGroup) : AppPage {
             clear.isEnabled = idle
             actions.isVisible = hasRows
             searchHint.isVisible = pending > 0 && idle
-            search.isEnabled = canPause || (idle && pending > 0)
+            val retry = pending == 0 && rows.any { it.state == MatchState.MISSING || it.state == MatchState.REVIEW }
+            search.isEnabled = canPause || (idle && (pending > 0 || retry))
             search.setText(when {
                 canPause -> R.string.spotify_pause
                 step == ImportStep.PAUSING -> R.string.spotify_pausing
+                retry -> R.string.music_retry_unmatched
                 pending in 1 until rows.size -> R.string.spotify_continue
                 else -> R.string.spotify_start
             })

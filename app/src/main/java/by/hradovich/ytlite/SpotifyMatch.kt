@@ -8,7 +8,7 @@ data class SpotifyCandidate(val item: MusicItem, val confident: Boolean)
 
 object SpotifyMatch {
     private val typeLabels = setOf(
-        "song", "track", "песня", "трек", "album", "альбом", "single", "сингл", "ep",
+        "song", "track", "песня", "композиция", "трек", "album", "альбом", "single", "сингл", "ep",
     )
     private val videoLabels = setOf("video", "music video", "видео", "клип", "музыкальное видео")
     private val duration = Regex("(?:(\\d{1,5}):)?(\\d{1,5}):([0-5]\\d)")
@@ -43,6 +43,33 @@ object SpotifyMatch {
     private val inlineVersion = Regex("${words("live (?:at|from|in)|концерт (?:в|на)").pattern}.*$")
     private val qualifier = words("version|edit|edition|recording|версия|издание|запись")
 
+    private val instructional = words(
+        "tutorial|how to play|lesson|sheet music|play along|урок|как сыграть|ноты|туториал",
+    )
+    private fun instructional(title: String) = instructional.containsMatchIn(normalize(title))
+
+    internal fun searchWithGuestFallback(
+        entry: SpotifyEntry,
+        primary: () -> List<MusicItem>,
+        guest: (() -> List<MusicItem>)? = null,
+        alwaysSearchGuest: Boolean = false,
+    ): List<SpotifyCandidate> {
+        val initial = try {
+            primary()
+        } catch (failure: Exception) {
+            if (guest == null) throw failure
+            return rank(entry, guest())
+        }
+        val ranked = rank(entry, initial)
+        if (guest == null || (!alwaysSearchGuest && ranked.any { it.confident })) return ranked
+        val extra = try {
+            guest()
+        } catch (_: Exception) {
+            return ranked
+        }
+        return rank(entry, initial + extra)
+    }
+
     fun rank(entry: SpotifyEntry, candidates: List<MusicItem>): List<SpotifyCandidate> {
         val type = when (entry.kind) {
             SpotifyKind.TRACK -> MusicItem.Type.SONG
@@ -54,6 +81,7 @@ object SpotifyMatch {
         val album = parseTitle(entry.album)
         val ranked = candidates.asSequence()
             .filter { it.type == type && it.id.isNotBlank() }
+            .filterNot { entry.kind == SpotifyKind.TRACK && !instructional(entry.title) && instructional(it.title) }
             .map { score(entry, title, artists, album, it) }
             .sortedWith(compareByDescending<Match> { it.confident }.thenByDescending { it.score })
             .distinctBy { it.item.id }

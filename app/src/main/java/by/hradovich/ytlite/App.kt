@@ -103,6 +103,11 @@ object Prefs {
         get() = p.getBoolean("musicRadio", true)
         set(v) = p.edit().putBoolean("musicRadio", v).apply()
 
+    /** Дополнительный публичный каталог. Пустая строка оставляет только обычную выдачу. */
+    var musicRegion: String
+        get() = p.getString("musicRegion", null) ?: if (Lang.gl == "US") "GB" else "US"
+        set(v) = p.edit().putString("musicRegion", v).apply()
+
     /** Повтор музыки: 0 — нет, 1 — весь список, 2 — один трек. */
     var musicRepeat: Int
         get() = p.getInt("musicRepeat", 0)

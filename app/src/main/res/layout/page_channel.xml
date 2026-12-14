@@ -30,6 +30,12 @@
             android:maxLines="1"
             android:textColor="@color/text"
             android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/musicYouTube"
+            style="@style/Chip"
+            android:text="@string/music_youtube_more"
+            android:visibility="gone" />
     </LinearLayout>
 
     <FrameLayout
