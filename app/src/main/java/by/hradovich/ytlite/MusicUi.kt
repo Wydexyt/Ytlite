@@ -42,45 +42,50 @@ object MusicNav {
     /** Список с позиции start (или вперемешку). Остальное — в очередь, список запоминается для повтора. */
     fun playTracks(act: MainActivity, tracks: List<QItem>, start: Int, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
-        Queue.source = tracks
         val order = if (shuffle) tracks.shuffled() else tracks.drop(start.coerceIn(0, tracks.size - 1))
-        Queue.replace(order.drop(1))
-        if (Queue.shuffled != shuffle) Queue.setShuffle(shuffle)
+        Queue.startMusic(tracks, order.drop(1), shuffle)
         play(act, order[0])
     }
 
     /** Отдельный трек: сразу играет, очередь — «радио» (или микс, из которого он открыт). */
     fun playSong(act: MainActivity, q: QItem, playlistId: String?) {
-        Queue.source = emptyList()
-        Queue.clear()
-        play(act, q)
+        Queue.startMusic(emptyList(), emptyList(), shuffle = false)
+        val requests = play(act, q)?.requests ?: return
         if (!Prefs.musicRadio && playlistId == null) return
+        val token = requests.token
+        val session = Queue.musicSession
         Net.io.execute {
             val list = runCatching {
                 if (playlistId != null) Music.watchPlaylist(q.id, playlistId).filter { it.id != q.id } else Music.radio(q.id)
             }.onFailure { ErrorLog.log("Радио ${q.id}", it) }.getOrNull() ?: return@execute
-            act.runOnUiThread { if (Queue.items.isEmpty()) Queue.replace(list) }
+            act.runOnUiThread {
+                if (requests.token == token && Queue.musicSession == session && Queue.items.isEmpty()) Queue.addRadio(list)
+            }
         }
     }
 
     fun playMix(act: MainActivity, playlistId: String, videoId: String?) {
+        val requests = PlaybackService.instance?.requests ?: return
+        val token = requests.begin()
         Net.io.execute {
             val list = runCatching { Music.watchPlaylist(videoId, playlistId) }.onFailure { ErrorLog.log("Микс $playlistId", it) }.getOrNull()
             act.runOnUiThread {
+                if (!requests.finish(token)) return@runOnUiThread
                 if (list.isNullOrEmpty()) Toast.makeText(act, R.string.try_again, Toast.LENGTH_SHORT).show()
                 else playTracks(act, list, 0)
             }
         }
     }
 
-    private fun play(act: MainActivity, q: QItem) {
+    private fun play(act: MainActivity, q: QItem): PlaybackService? {
         val svc = PlaybackService.instance
         if (svc == null) {
             Toast.makeText(act, R.string.try_again, Toast.LENGTH_SHORT).show()
-            return
+            return null
         }
         svc.play(q)
         act.showMusicPlayer(q)
+        return svc
     }
 
     /** Лайк трека (в «Понравившуюся музыку») или снять лайк. */
@@ -502,9 +507,13 @@ class MusicPageView(
             return
         }
         Toast.makeText(act, R.string.loading, Toast.LENGTH_SHORT).show()
+        val requests = PlaybackService.instance?.requests ?: return
+        val token = requests.begin()
         Net.io.execute {
             val list = runCatching { Music.allTracks(all) }.onFailure { ErrorLog.log("Все треки $all", it) }.getOrNull()
-            act.runOnUiThread { MusicNav.playTracks(act, list?.takeIf { it.isNotEmpty() } ?: tracks, 0, shuffle) }
+            act.runOnUiThread {
+                if (requests.finish(token)) MusicNav.playTracks(act, list?.takeIf { it.isNotEmpty() } ?: tracks, 0, shuffle)
+            }
         }
     }
 

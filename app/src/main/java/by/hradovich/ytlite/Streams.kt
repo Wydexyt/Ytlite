@@ -1,5 +1,6 @@
 package by.hradovich.ytlite
 
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -43,6 +44,10 @@ class Resolved(
     val live: List<LiveManifest> = emptyList(),
 ) {
     val portrait: Boolean get() = videos.firstOrNull()?.let { it.height > it.width } ?: false
+
+    /** Media3 ставит MIME DASH и обычным записям. Только у эфира своя шкала времени. */
+    fun positionAfterRefresh(previous: Resolved?, positionMs: Long): Long =
+        if (live.isNotEmpty() || !previous?.live.isNullOrEmpty()) C.TIME_UNSET else positionMs
 }
 
 object Streams {

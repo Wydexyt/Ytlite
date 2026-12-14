@@ -48,6 +48,32 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
+/** Выбор пользователя имеет приоритет над ответами старых запросов и концом предыдущего трека. Главный поток. */
+internal class PlaybackRequests {
+    var token = 0L
+        private set
+    var pending = false
+        private set
+
+    fun begin(): Long {
+        pending = true
+        return ++token
+    }
+
+    fun isPending(request: Long) = pending && request == token
+
+    fun finish(request: Long): Boolean {
+        if (!isPending(request)) return false
+        pending = false
+        return true
+    }
+
+    fun cancel() {
+        token++
+        pending = false
+    }
+}
+
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
@@ -146,7 +172,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         instance = null
+        requests.cancel()
         Queue.unlisten(queueListener)
+        Queue.endSession()
         main.removeCallbacksAndMessages(null)
         releaseEffects()
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
@@ -178,17 +206,31 @@ class PlaybackService : MediaSessionService() {
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> {
             val f = SettableFuture.create<MutableList<MediaItem>>()
-            playToken++ // открыто вручную — отменить ещё не начавшееся автовоспроизведение
+            // MediaSession может доставить команду после закрытия плеера или нового выбора.
+            val token = mediaItems.firstOrNull()?.mediaMetadata?.extras
+                ?.takeIf { it.containsKey(EXTRA_REQUEST) }?.getLong(EXTRA_REQUEST) ?: requests.begin()
+            if (!requests.isPending(token)) {
+                f.cancel(false)
+                return f
+            }
             Net.io.execute {
                 try {
                     val items = mediaItems.map { prepare(it) }.toMutableList()
                     main.post {
+                        if (!requests.finish(token)) {
+                            f.cancel(false)
+                            return@post
+                        }
                         items.firstOrNull()?.let { applyQuality(resolved[it.mediaId]) }
                         f.set(items)
                     }
                 } catch (e: Exception) {
                     ErrorLog.log("Открытие видео ${mediaItems.firstOrNull()?.mediaId}", e)
                     main.post {
+                        if (!requests.finish(token)) {
+                            f.cancel(false)
+                            return@post
+                        }
                         // Не продолжать играть предыдущее видео, раз пользователь открыл другое
                         player.stop()
                         player.clearMediaItems()
@@ -196,8 +238,8 @@ class PlaybackService : MediaSessionService() {
                         if (!(e is AgeGateException && Auth.loggedIn)) {
                             Toast.makeText(this@PlaybackService, getString(R.string.open_failed, e.message), Toast.LENGTH_LONG).show()
                         }
+                        f.setException(e)
                     }
-                    f.setException(e)
                 }
             }
             return f
@@ -248,15 +290,15 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Получить свежие ссылки и продолжить с той же позиции. */
-    private fun refreshLinks(id: String) {
+    private fun refreshLinks(id: String, resume: Boolean = false) {
         val item = player.currentMediaItem ?: return
-        val pos = player.currentPosition
-        val token = playToken
+        val previous = resolved[id]
+        val token = requests.token
         Streams.invalidate(id)
         Net.io.execute {
             val r = runCatching { Streams.get(id) }.onFailure { ErrorLog.log("Повтор $id", it) }.getOrNull() ?: return@execute
             main.post {
-                if (instance !== this || token != playToken || player.currentMediaItem?.mediaId != id) return@post
+                if (token != requests.token || player.currentMediaItem?.mediaId != id) return@post
                 resolved[id] = r
                 resolvedAt[id] = android.os.SystemClock.elapsedRealtime()
                 applyQuality(r)
@@ -264,9 +306,10 @@ class PlaybackService : MediaSessionService() {
                 val oldMime = item.localConfiguration?.mimeType
                 val manifest = r.live.firstOrNull { it.mimeType == oldMime } ?: r.live.firstOrNull()
                 val newItem = withSource(item, manifest)
-                player.setMediaItem(newItem, if (manifest != null || oldMime != null) C.TIME_UNSET else pos)
+                player.setMediaItem(newItem, r.positionAfterRefresh(previous, player.currentPosition))
                 player.prepare()
-                player.play()
+                // После ошибки ExoPlayer сохраняет playWhenReady. При долгой паузе команду play перехватил staleLinks.
+                if (resume) player.play()
             }
         }
     }
@@ -453,7 +496,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun saveResume() {
         val id = player.currentMediaItem?.mediaId ?: return
-        if (player.isCurrentMediaItemLive || resolved[id]?.live?.isNotEmpty() == true) return
+        if (currentIsMusic || player.isCurrentMediaItemLive || resolved[id]?.live?.isNotEmpty() == true) return
         Prefs.saveResume(id, player.currentPosition, player.duration)
     }
 
@@ -602,8 +645,7 @@ class PlaybackService : MediaSessionService() {
         val at = resolvedAt[id] ?: return false
         if (android.os.SystemClock.elapsedRealtime() - at < 2 * 3600_000L) return false
         resolvedAt[id] = android.os.SystemClock.elapsedRealtime() // не запускать дважды
-        Streams.invalidate(id)
-        refreshLinks(id)
+        refreshLinks(id, resume = true)
         return true
     }
 
@@ -613,14 +655,18 @@ class PlaybackService : MediaSessionService() {
 
     private val queueListener: () -> Unit = { if (player.isPlaying) prefetchNext() }
 
-    /** Растёт при каждом новом открытии: устаревшие фоновые загрузки не перебивают выбор пользователя. */
-    private var playToken = 0
+    internal val requests = PlaybackRequests()
 
     val currentIsMusic: Boolean get() = isMusic(player.currentMediaItem)
 
+    /** MediaController уже показывает выбранное видео, пока сервис ещё получает для него ссылки. */
+    fun hasVideo(id: String): Boolean =
+        player.currentMediaItem?.mediaId == id && !currentIsMusic && player.playbackState != Player.STATE_IDLE
+
     /** Включить элемент очереди (потоки получаем в фоне). */
     fun play(q: QItem) {
-        val token = ++playToken
+        if (!q.music) Queue.leaveMusic()
+        val token = requests.begin()
         Streams.prefetch(q.id)
         Net.io.execute {
             val item = runCatching {
@@ -634,7 +680,7 @@ class PlaybackService : MediaSessionService() {
                 )
             }.onFailure { ErrorLog.log("Очередь ${q.id}", it) }.getOrNull()
             main.post {
-                if (token != playToken) return@post
+                if (!requests.finish(token)) return@post
                 if (item == null) {
                     // не открылось (например, 18+) — дальше по очереди
                     Toast.makeText(this, getString(R.string.open_failed, q.title), Toast.LENGTH_SHORT).show()
@@ -662,6 +708,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun onEnded() {
+        if (requests.pending) return // уже открываем другой трек или видео
         if (sleepAtEnd) {
             sleepAtEnd = false
             listeners()
@@ -681,20 +728,21 @@ class PlaybackService : MediaSessionService() {
         // музыка: «повторять всё» — список заново
         if (music && Prefs.musicRepeat == 1 && Queue.source.isNotEmpty()) {
             val list = if (Queue.shuffled) Queue.source.shuffled() else Queue.source
-            Queue.replace(list.drop(1))
+            Queue.startMusic(Queue.source, list.drop(1), Queue.shuffled)
             play(list[0])
             return
         }
         if (!fromUser && !(if (music) Prefs.musicRadio else Prefs.autoplay)) return
-        val token = ++playToken
+        val token = requests.begin()
+        val musicSession = Queue.musicSession
         val seen = Queue.history.map { it.id }.toSet()
         Net.io.execute {
             val next = runCatching { autoNext(cur.mediaId, music, seen) }
                 .onFailure { ErrorLog.log("Автовоспроизведение ${cur.mediaId}", it) }.getOrNull()
             main.post {
-                if (token != playToken || next.isNullOrEmpty()) return@post
+                if (!requests.finish(token) || next.isNullOrEmpty() || musicSession != Queue.musicSession) return@post
                 // для музыки «радио» — сразу несколько треков в очередь
-                Queue.addAll(next.drop(1))
+                if (music) Queue.addRadio(next.drop(1))
                 play(next.first())
             }
         }
@@ -714,7 +762,7 @@ class PlaybackService : MediaSessionService() {
         }
         val now = h.removeAt(h.size - 1)
         val prev = h.removeAt(h.size - 1)
-        Queue.addNext(now)
+        Queue.addNext(now, automaticMusic = now.music)
         play(prev)
     }
 
@@ -895,6 +943,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val HINT_VIDEO = "video"
         const val EXTRA_MUSIC = "music"
+        const val EXTRA_REQUEST = "by.hradovich.ytlite.playbackRequest"
         private const val FADE_MS = 10_000L
 
         fun isMusic(item: MediaItem?) = item?.mediaMetadata?.extras?.getBoolean(EXTRA_MUSIC) == true

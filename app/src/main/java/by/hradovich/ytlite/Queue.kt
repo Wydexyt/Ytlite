@@ -18,24 +18,74 @@ data class QItem(
  * все вызовы — из главного потока.
  */
 object Queue {
-    val items = ArrayList<QItem>()
+    private data class Entry(val item: QItem, val automaticMusic: Boolean = false)
+
+    private val entries = ArrayList<Entry>()
+    val items: List<QItem> = object : AbstractList<QItem>() {
+        override val size get() = entries.size
+        override fun get(index: Int) = entries[index].item
+    }
 
     /** Сыгранное в этой сессии — для «Назад» и чтобы автовоспроизведение не повторялось. */
     val history = ArrayList<QItem>()
 
     /** Исходный список (альбом, плейлист) — для «повторять всё» и отмены перемешивания. */
     var source: List<QItem> = emptyList()
+        private set
 
     var shuffled = false
         private set
 
+    /** Позволяет отбрасывать результаты загрузки радио после смены или очистки очереди. */
+    var musicSession = 0L
+        private set
+
+    /** upcoming уже упорядочен вызывающим кодом, который выбирает первый трек. */
+    fun startMusic(source: List<QItem>, upcoming: List<QItem>, shuffle: Boolean) {
+        musicSession++
+        this.source = source.toList()
+        shuffled = shuffle
+        val next = upcoming.map { Entry(it, automaticMusic = true) }
+        entries.clear()
+        entries += next
+        changed()
+    }
+
+    fun addRadio(list: List<QItem>) {
+        val pendingIds = items.map { it.id }.toMutableSet()
+        val additions = list.filter { pendingIds.add(it.id) }
+        if (additions.isEmpty()) return
+        entries += additions.map { Entry(it, automaticMusic = true) }
+        changed()
+    }
+
+    fun leaveMusic() {
+        musicSession++
+        entries.removeAll { it.automaticMusic }
+        source = emptyList()
+        shuffled = false
+        history.removeAll { it.music }
+        changed()
+    }
+
+    fun endSession() {
+        musicSession++
+        entries.clear()
+        source = emptyList()
+        shuffled = false
+        history.clear()
+        changed()
+    }
+
     fun setShuffle(on: Boolean) {
         shuffled = on
-        if (on) items.shuffle()
-        else {
+        val indices = entries.indices.filter { entries[it].automaticMusic }
+        val automatic = indices.map { entries[it] }
+        val reordered = if (on) automatic.shuffled() else {
             val order = source.withIndex().associate { it.value.id to it.index }
-            items.sortBy { order[it.id] ?: Int.MAX_VALUE }
+            automatic.sortedBy { order[it.item.id] ?: Int.MAX_VALUE }
         }
+        indices.forEachIndexed { index, position -> entries[position] = reordered[index] }
         changed()
     }
 
@@ -46,51 +96,58 @@ object Queue {
     private fun changed() = listeners.toList().forEach { it() }
 
     fun addLast(q: QItem) {
-        items.removeAll { it.id == q.id }
-        items += q
+        entries.removeAll { it.item.id == q.id }
+        entries += Entry(q)
         changed()
     }
 
-    fun addNext(q: QItem) {
-        items.removeAll { it.id == q.id }
-        items.add(0, q)
+    fun addNext(q: QItem, automaticMusic: Boolean = false) {
+        entries.removeAll { it.item.id == q.id }
+        entries.add(0, Entry(q, automaticMusic))
         changed()
     }
 
     fun addAll(list: List<QItem>) {
         val ids = list.map { it.id }.toSet()
-        items.removeAll { it.id in ids }
-        items += list
+        val additions = list.map { Entry(it) }
+        entries.removeAll { it.item.id in ids }
+        entries += additions
         changed()
     }
 
     fun replace(list: List<QItem>) {
-        items.clear()
-        items += list
+        musicSession++
+        val additions = list.map { Entry(it) }
+        entries.clear()
+        entries += additions
         changed()
     }
 
     fun removeAt(i: Int) {
-        if (i in items.indices) items.removeAt(i)
+        if (i in entries.indices) entries.removeAt(i)
         changed()
     }
 
     fun move(from: Int, to: Int) {
-        if (from !in items.indices || to !in items.indices) return
-        items.add(to, items.removeAt(from))
+        if (from !in entries.indices || to !in entries.indices) return
+        entries.add(to, entries.removeAt(from))
         changed()
     }
 
     fun clear() {
-        items.clear()
+        musicSession++
+        entries.clear()
+        source = emptyList()
+        shuffled = false
         changed()
     }
 
-    fun poll(): QItem? = items.removeFirstOrNull()?.also { changed() }
+    fun poll(): QItem? = entries.removeFirstOrNull()?.item?.also { changed() }
 
     fun played(q: QItem) {
-        if (history.lastOrNull()?.id == q.id) return
-        history.removeAll { it.id == q.id }
+        val last = history.lastOrNull()
+        if (last?.id == q.id && last.music == q.music) return
+        history.removeAll { it.id == q.id && it.music == q.music }
         history += q
         if (history.size > 100) history.removeAt(0)
     }

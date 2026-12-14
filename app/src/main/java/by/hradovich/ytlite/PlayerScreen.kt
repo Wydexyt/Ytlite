@@ -246,6 +246,8 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
     }
 
     fun open(id: String, title: String?, start: Long = 0) {
+        PlaybackService.instance?.requests?.cancel()
+        Queue.leaveMusic()
         Streams.prefetch(id)
         pending = id to start
         pendingTitle = title
@@ -260,18 +262,21 @@ class PlayerScreen(private val act: MainActivity, val root: View) {
         val title = pendingTitle
         pending = null
         loadDetails(id, title)
-        if (c.currentMediaItem?.mediaId == id) {
+        val wasMusic = PlaybackService.isMusic(c.currentMediaItem)
+        if (!wasMusic && c.currentMediaItem?.mediaId == id && PlaybackService.instance?.hasVideo(id) == true) {
             if (start > 0) c.seekTo(start)
             c.play()
             return true
         }
         // запомнить, где остановились в предыдущем видео
-        if (!c.isCurrentMediaItemLive) c.currentMediaItem?.mediaId?.let { Prefs.saveResume(it, c.currentPosition, c.duration) }
+        if (!wasMusic && !c.isCurrentMediaItemLive) c.currentMediaItem?.mediaId?.let { Prefs.saveResume(it, c.currentPosition, c.duration) }
         val from = if (start > 0) start else Prefs.resumePosition(id).takeIf { it > 0 } ?: C.TIME_UNSET
+        val extras = android.os.Bundle()
+        PlaybackService.instance?.let { extras.putLong(PlaybackService.EXTRA_REQUEST, it.requests.begin()) }
         c.setMediaItem(
             MediaItem.Builder()
                 .setMediaId(id)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setExtras(extras).build())
                 .build(),
             from
         )

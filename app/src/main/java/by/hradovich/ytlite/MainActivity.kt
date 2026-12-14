@@ -244,6 +244,8 @@ class MainActivity : Activity() {
         }
         miniPlay.setOnClickListener { controller?.let { if (it.isPlaying) it.pause() else it.play() } }
         findViewById<View>(R.id.miniClose).setOnClickListener {
+            PlaybackService.instance?.requests?.cancel()
+            Queue.endSession()
             controller?.run { stop(); clearMediaItems() }
             mini.visibility = View.GONE
         }
@@ -359,6 +361,7 @@ class MainActivity : Activity() {
     // ---------- плеер-панель ----------
 
     fun openVideo(id: String, title: String?, start: Long = 0) {
+        if (music.visible) music.hide()
         player.open(id, title, start)
         expandPlayer()
     }

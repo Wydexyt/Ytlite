@@ -120,6 +120,7 @@ jobs:
         run: |
           printf '\n---\n**Тестовая версия.** Может работать нестабильно.\nОткат: файл *-rollback.apk — стабильная версия, ставится поверх беты без потери входа и настроек.\n' >> notes.md
           gh release create "v${VERSION}" YTLite-*.apk \
+            --target "${GITHUB_SHA}" \
             --prerelease \
             --title "YT Lite ${VERSION} (тест)" \
             --notes-file notes.md
