@@ -18,9 +18,8 @@ class SpotifyMatchTest {
 
         val matches = SpotifyMatch.rank(entry, listOf(wrongArtist, otherAlbum, original))
 
-        assertEquals(listOf("original", "collection", "other"), matches.map { it.item.id })
+        assertEquals(listOf("original", "collection"), matches.map { it.item.id })
         assertTrue(matches.first().confident)
-        assertFalse(matches.last().confident)
     }
 
     @Test
@@ -36,7 +35,7 @@ class SpotifyMatchTest {
     }
 
     @Test
-    fun keepsAlternateRecordingSuggestionsUnconfirmed() {
+    fun dropsAlternateRecordingsInsteadOfProposingThemForReview() {
         val entry = SpotifyEntry(SpotifyKind.TRACK, "Title", "Artist", durationMs = 180_000)
         val matches = SpotifyMatch.rank(entry, listOf(
             song("live", "Title (Live)", "Song • Artist • 3:00"),
@@ -47,8 +46,7 @@ class SpotifyMatchTest {
             song("differentLength", "Title", "Song • Artist • 3:15"),
         ))
 
-        assertEquals(6, matches.size)
-        assertTrue(matches.none { it.confident })
+        assertTrue(matches.isEmpty())
     }
 
     @Test
@@ -59,7 +57,7 @@ class SpotifyMatchTest {
 
         val matches = SpotifyMatch.rank(entry, listOf(original, live))
 
-        assertEquals(listOf(SpotifyCandidate(live, true), SpotifyCandidate(original, false)), matches)
+        assertEquals(listOf(SpotifyCandidate(live, true)), matches)
     }
 
     @Test
@@ -98,8 +96,57 @@ class SpotifyMatchTest {
         val localized = song("X6xXbRSt5bs", "ロックスター", "Song • Ado")
         val live = song("live", "ROCKSTAR (Live)", "Song • Ado")
         val result = SpotifyMatch.rank(entry, listOf(tutorial, localized, live))
-        assertEquals(setOf(localized.id, live.id), result.map { it.item.id }.toSet())
-        assertTrue(result.none { it.confident })
+        assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun exportifyRowDoesNotPickOtherSongsCoversOrClips() {
+        val entry = SpotifyFiles.parse("Ado.csv", """
+            Track Name,Artist Name(s),Album Name,Duration (ms)
+            ROCKSTAR,Ado,Ado's Best Adobum,223154
+        """.trimIndent()).single()
+        val row = ImportRow(1, entry, MatchState.PENDING, null)
+        val wrong = listOf(
+            song("other", "踊 - Odo", "Ado • Kyougen • 3:31"),
+            song("another", "ROCKSTAR", "Other • Ado's Best Adobum • 3:44"),
+            song("cover", "ROCKSTAR (Cover)", "Ado • Ado's Best Adobum • 3:44"),
+            song("live", "ROCKSTAR (Live)", "Ado • Ado's Best Adobum • 3:44"),
+            song("medley", "Other Song - ROCKSTAR", "Ado • Ado's Best Adobum • 3:44"),
+            song("clip", "ROCKSTAR", "Видео • Ado • 3:44"),
+            MusicItem(MusicItem.Type.SONG, "mv", "ROCKSTAR", "Ado • 3:44", null, videoType = "MUSIC_VIDEO_TYPE_OMV"),
+        )
+        val missing = row.matched(SpotifyMatch.searchWithGuestFallback(entry, { wrong }, { wrong }))
+        assertEquals(MatchState.MISSING, missing.state)
+        assertEquals(null, missing.item)
+        val studio = song("X6xXbRSt5bs", "ロックスター - ROCKSTAR", "Ado • Ado's Best Adobum • 3:44")
+        val match = row.matched(SpotifyMatch.searchWithGuestFallback(entry, { wrong }, { listOf(studio) }))
+        assertEquals(MatchState.FOUND, match.state)
+        assertSame(studio, match.item)
+        assertTrue(SpotifyMatch.rank(entry, wrong, editedQuery = true).none { it.item.id in setOf("mv", "clip") })
+    }
+
+    @Test
+    fun sharedVersionOrTranslationDoesNotJoinDifferentSongs() {
+        for (suffix in listOf("Live", "English Version", "Translation")) {
+            val entry = SpotifyEntry(SpotifyKind.TRACK, "Песня - $suffix", "Artist")
+            val other = song("other", "Другая - $suffix", "Artist • 3:44")
+            assertTrue(SpotifyMatch.rank(entry, listOf(other)).isEmpty())
+        }
+        assertFalse(RecordingNames.bilingualMatch("Live", "Песня - Live"))
+    }
+
+    @Test
+    fun unavailableSearchResultSurvivesWithoutPlaylistButNeverOverridesAvailableAudio() {
+        val entry = SpotifyEntry(SpotifyKind.TRACK, "ROCKSTAR", "Ado")
+        val blocked = song("", "ROCKSTAR", "Ado • Ado's Best Adobum • 3:44")
+        val clip = song("", "ROCKSTAR", "Ado • 3:51")
+        val available = song("studio", "ROCKSTAR", "Ado • Ado's Best Adobum • 3:44")
+        val missing = SpotifyMatch.searchWithGuestFallback(entry, { listOf(clip, blocked) },
+            { emptyList() }, includeUnavailable = true)
+        assertEquals(SpotifyCandidate(blocked, false), missing.single())
+        val found = SpotifyMatch.searchWithGuestFallback(entry, { listOf(blocked) },
+            { listOf(available) }, includeUnavailable = true)
+        assertEquals(SpotifyCandidate(available, true), found.first())
     }
 
     @Test

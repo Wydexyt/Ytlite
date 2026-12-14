@@ -59,7 +59,7 @@ object MusicCatalog {
             if (original.id.isBlank() && key != null && seen.add(key)) {
                 tracks[position] = MusicItem(
                     original.type, item.id, original.title, original.subtitle.ifBlank { item.subtitle },
-                    original.thumb ?: item.thumb, original.playlistId ?: item.playlistId, original.liked,
+                    original.thumb ?: item.thumb, original.playlistId ?: item.playlistId, original.liked, item.videoType,
                 )
             }
         }

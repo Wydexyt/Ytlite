@@ -30,6 +30,7 @@
     <string name="spotify_state_found">Найдено</string>
     <string name="spotify_state_review">Проверить совпадение</string>
     <string name="spotify_state_missing">Не найдено</string>
+    <string name="spotify_unavailable">Недоступно в YouTube Music</string>
     <string name="spotify_state_skipped">Пропущено</string>
     <string name="spotify_state_saved">Сохранено</string>
     <string name="spotify_kind_track">Трек</string>

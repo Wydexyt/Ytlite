@@ -19,10 +19,12 @@ class MusicItem(
     val thumb: String?,
     val playlistId: String? = null,
     val liked: Boolean = false, // трек уже в «Понравившейся музыке» (если YouTube Music это сообщил)
+    val videoType: String = "",
 ) {
     enum class Type { SONG, ALBUM, PLAYLIST, ARTIST, MIX }
 
     val playable get() = type == Type.SONG && id.isNotBlank()
+    val isVideo get() = videoType.isNotBlank() && videoType != "MUSIC_VIDEO_TYPE_ATV"
     val artist get() = subtitle.split(" • ").dropWhile {
         it.lowercase() in setOf("song", "track", "песня", "композиция", "трек", "video", "видео", "клип")
     }.firstOrNull().orEmpty()
@@ -91,7 +93,7 @@ object Music {
         request(endpoint, body, query, accountId)
 
     private fun request(endpoint: String, body: JSONObject, query: String = "",
-                        accountId: String? = null, region: String? = null): JSONObject {
+                        accountId: String? = null, region: String? = null, language: String = Lang.hl): JSONObject {
         require(region == null || (accountId == null && region.isNotEmpty() && endpoint in setOf("search", "browse")))
         val ver = clientVersion()
         body.put(
@@ -99,7 +101,7 @@ object Music {
                 "client", JSONObject()
                     .put("clientName", "WEB_REMIX")
                     .put("clientVersion", ver)
-                    .put("hl", Lang.hl)
+                    .put("hl", language)
                     .put("gl", region ?: Lang.gl)
             )
         )
@@ -171,14 +173,19 @@ object Music {
         return MusicCatalog.merge(local.orEmpty(), extra.orEmpty())
     }
 
-    internal fun searchLocal(q: String) = sections(post("search", JSONObject().put("query", q)))
-
-    internal fun searchGuest(q: String, region: String, songsOnly: Boolean = false): List<MusicSection> {
+    private fun searchBody(q: String, songsOnly: Boolean): JSONObject {
         val body = JSONObject().put("query", q)
         // Фильтр «Композиции» возвращает альбом и длительность вместо числа прослушиваний.
         if (songsOnly) body.put("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D")
-        return sections(request("search", body, region = region), trackLikes = false)
+        return body
     }
+
+    internal fun searchLocal(q: String, songsOnly: Boolean = false) =
+        sections(post("search", searchBody(q, songsOnly)))
+
+    internal fun searchGuest(q: String, region: String, songsOnly: Boolean = false,
+                             language: String = if (songsOnly) "en" else Lang.hl) =
+        sections(request("search", searchBody(q, songsOnly), region = region, language = language), trackLikes = false)
 
     fun search(q: String, versions: Boolean = false): List<MusicSection> {
         val result = runCatching {
@@ -198,6 +205,21 @@ object Music {
         .map { MusicItem(MusicItem.Type.SONG, it.id, it.title,
             listOf(it.channel, it.duration).filter(String::isNotBlank).joinToString(" • "), it.thumb) }
         .toList()
+
+    internal fun recordings(region: String) = MusicRecordings(
+        search = { searchGuest(it, region, language = "en").flatMap { s -> s.items } },
+        playlist = { id ->
+            val response = request("browse", JSONObject().put("browseId", id), region = region, language = "en")
+            val list = find(response, "musicPlaylistShelfRenderer")
+                ?.let { shelf("musicPlaylistShelfRenderer", it, trackLikes = false) }
+            val tracks = list?.items.orEmpty().toMutableList()
+            // Сборники часто длиннее 100 позиций. Ограничиваем число запросов на исполнителя.
+            list?.continuation?.let { token ->
+                runCatching { moreItems(token, region, language = "en").first }.getOrNull()?.let(tracks::addAll)
+            }
+            tracks
+        },
+    )
 
     /** Библиотека: понравившиеся треки, плейлисты, альбомы, исполнители. */
     fun library(): List<MusicSection> {
@@ -296,12 +318,12 @@ object Music {
         return items to next.takeUnless { it == cursor }
     }
 
-    private fun moreItems(token: String, region: String?): Pair<List<MusicItem>, String?> {
+    private fun moreItems(token: String, region: String?, language: String = Lang.hl): Pair<List<MusicItem>, String?> {
         // старый формат продолжений — в параметрах ссылки, новый — в теле запроса
         val j = if (token.startsWith("ctoken:")) {
             val t = java.net.URLEncoder.encode(token.removePrefix("ctoken:"), "UTF-8")
-            request("browse", JSONObject(), "&ctoken=$t&continuation=$t&type=next", region = region)
-        } else request("browse", JSONObject().put("continuation", token), region = region)
+            request("browse", JSONObject(), "&ctoken=$t&continuation=$t&type=next", region = region, language = language)
+        } else request("browse", JSONObject().put("continuation", token), region = region, language = language)
         val items = ArrayList<MusicItem>()
         walk(j) { o -> o.optJSONObject("musicResponsiveListItemRenderer")
             ?.let { responsive(it, trackLikes = region == null) }?.let { items += it } }
@@ -454,18 +476,21 @@ object Music {
         val th = thumb(r.optJSONObject("thumbnail"), 120)
         val unavailable = r.optString("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT" ||
             !r.optBoolean("isPlayable", true)
-        if (unavailable && title.isNotBlank()) return MusicItem(MusicItem.Type.SONG, "", title, sub, th)
-        val vid = r.optJSONObject("playlistItemData")?.optString("videoId")?.ifEmpty { null }
-            ?: find(r.optJSONObject("overlay"), "watchEndpoint")?.optString("videoId")?.ifEmpty { null }
-            ?: cols.optJSONObject(0)?.let { find(it, "watchEndpoint") }?.optString("videoId")?.ifEmpty { null }
-        if (vid != null) {
-            val liked = trackLikes && find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
+        val watch = find(r.optJSONObject("overlay"), "watchEndpoint")
+            ?: find(cols.optJSONObject(0), "watchEndpoint")
+            ?: r.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")
+        val vid = if (unavailable) "" else r.optJSONObject("playlistItemData")?.optString("videoId")?.ifEmpty { null }
+            ?: watch?.optString("videoId")?.ifEmpty { null }
+        if (vid != null && (!unavailable || title.isNotBlank())) {
+            val liked = !unavailable && trackLikes && find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
             if (liked) Likes.seen(vid, true)
             val duration = r.optJSONArray("fixedColumns")?.optJSONObject(0)
                 ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text").text()
             val subtitle = if (duration.contains(':') && !sub.endsWith(duration) && sub.isNotBlank()) "$sub • $duration" else sub
-            return MusicItem(MusicItem.Type.SONG, vid, title, subtitle, th, liked = liked)
+            return MusicItem(MusicItem.Type.SONG, vid, title, subtitle, th, liked = liked,
+                videoType = videoType(watch))
         }
+        if (unavailable) return null
         val item = r.optJSONObject("navigationEndpoint")?.let { fromNav(it, title, sub, th) }
         if (item != null) return item
         // У некоторых скрытых записей в альбоме остаются только номер и название.
@@ -475,11 +500,13 @@ object Music {
 
     private val playCount = Regex("""[0-9].*\s(?:plays?|views?|прослушивани[йея]|просмотр(?:а|ов)?)""", RegexOption.IGNORE_CASE)
 
+    private fun videoType(watch: JSONObject?) = find(watch, "watchEndpointMusicConfig")?.optString("musicVideoType").orEmpty()
+
     private fun fromNav(nav: JSONObject, title: String, sub: String, th: String?): MusicItem? {
         nav.optJSONObject("watchEndpoint")?.let { w ->
             val v = w.optString("videoId").ifEmpty { null }
             val pl = w.optString("playlistId").ifEmpty { null }
-            return if (v != null) MusicItem(MusicItem.Type.SONG, v, title, sub, th, pl)
+            return if (v != null) MusicItem(MusicItem.Type.SONG, v, title, sub, th, pl, videoType = videoType(w))
             else pl?.let { MusicItem(MusicItem.Type.MIX, it, title, sub, th, it) }
         }
         nav.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId")?.ifEmpty { null }?.let {

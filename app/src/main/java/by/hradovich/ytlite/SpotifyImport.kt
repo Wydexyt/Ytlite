@@ -125,21 +125,32 @@ object SpotifyImport {
 
     fun query(entry: SpotifyEntry) = listOf(entry.title, entry.artist.replace(';', ' ')).joinToString(" ").trim()
 
-    private fun find(entry: SpotifyEntry, query: String, alwaysSearchGuest: Boolean = false): List<SpotifyCandidate> {
-        val region = Prefs.musicRegion
-        return SpotifyMatch.searchWithGuestFallback(
+    private fun find(entry: SpotifyEntry, query: String, region: String, recordings: MusicRecordings,
+                     manual: Boolean = false): List<SpotifyCandidate> {
+        val track = entry.kind == SpotifyKind.TRACK
+        val edited = manual && query != SpotifyImport.query(entry)
+        val matches = SpotifyMatch.searchWithGuestFallback(
             entry,
-            primary = { Music.searchLocal(query).flatMap { it.items } },
+            primary = { Music.searchLocal(query, songsOnly = track).flatMap { it.items } },
             guest = if (region.isEmpty()) null else ({
-                Music.searchGuest(query, region, songsOnly = entry.kind == SpotifyKind.TRACK).flatMap { it.items }
+                Music.searchGuest(query, region, songsOnly = track).flatMap { it.items }
             }),
-            alwaysSearchGuest = alwaysSearchGuest,
+            alwaysSearchGuest = manual,
+            editedQuery = edited,
+            includeUnavailable = !manual,
         )
+        if (!track || edited || region.isEmpty() || matches.any { it.confident }) return matches
+        val extra = runCatching { recordings.byArtist(entry.artist.substringBefore(';')) }.getOrNull()
+        if (extra.isNullOrEmpty()) return matches
+        return SpotifyMatch.rank(entry, matches.map { it.item } + extra, includeUnavailable = !manual)
     }
 
     fun candidates(row: ImportRow, query: String, done: (List<MusicItem>?) -> Unit) {
         Net.io.execute {
-            val items = runCatching { find(row.entry, query, alwaysSearchGuest = true).map { it.item } }.getOrNull()
+            val region = Prefs.musicRegion
+            val items = runCatching {
+                find(row.entry, query, region, Music.recordings(region), manual = true).map { it.item }
+            }.getOrNull()
             main.post { if (rows.any { it === row }) done(items) }
         }
     }
@@ -165,17 +176,24 @@ object SpotifyImport {
         runJob(ImportStep.SEARCHING) {
             val pending = snapshot.filter { it.state == MatchState.PENDING }.ifEmpty {
                 val retry = snapshot.filter { it.state == MatchState.MISSING || it.state == MatchState.REVIEW }
-                    .map { it.copy(state = MatchState.PENDING) }
+                    .map { it.copy(state = MatchState.PENDING, item = null) }
                 if (retry.isNotEmpty()) {
                     db.update(retry)
                     publish(retry)
                 }
                 retry
             }
+            var region = Prefs.musicRegion
+            var recordings = Music.recordings(region)
             for (group in pending.groupBy { SpotifyData.source(it.entry) }.values) {
                 if (stop) break
+                val current = Prefs.musicRegion
+                if (current != region) {
+                    region = current
+                    recordings = Music.recordings(region)
+                }
                 val entry = group.first().entry
-                val matches = find(entry, query(entry))
+                val matches = find(entry, query(entry), region, recordings)
                 val results = group.map { it.matched(matches) }
                 db.update(results)
                 publish(results)

@@ -245,7 +245,9 @@ class MusicSectionsAdapter(private val act: MainActivity) : RecyclerView.Adapter
     }
 
     private fun description(item: MusicItem) =
-        if (item.type == MusicItem.Type.SONG && !item.playable) act.getString(R.string.music_unavailable_find) else item.subtitle
+        if (item.type == MusicItem.Type.SONG && !item.playable) {
+            listOf(act.getString(R.string.music_unavailable_find), item.subtitle).filter(String::isNotBlank).joinToString(" · ")
+        } else item.subtitle
 
     private fun bindRow(v: View, item: MusicItem, section: List<MusicItem>) {
         v.findViewById<TextView>(R.id.mrTitle).text = item.title
@@ -499,6 +501,7 @@ class MusicPageView(
                     tracks = it.tracks
                     sections.submit(shown)
                     it.continuation?.let { t -> loadRest(t) }
+                    loadRecordings(it)
                     if (it.sections.isEmpty()) {
                         message.setText(R.string.music_empty)
                         message.visibility = View.VISIBLE
@@ -514,7 +517,40 @@ class MusicPageView(
     private var shown: List<MusicSection> = emptyList()
     private var saved = false
     private var tracks: List<QItem> = emptyList()
-    private var closed = false
+    @Volatile private var closed = false
+
+    private fun loadRecordings(result: MusicPage) {
+        val region = Prefs.musicRegion
+        if (closed || region.isEmpty() || versions || youtubeOnly) return
+        if (query == null && type != MusicItem.Type.ARTIST) return
+        Net.io.execute {
+            val extra = runCatching {
+                val songs = result.sections.asSequence().flatMap { it.items.asSequence() }
+                    .filter { it.playable && !it.isVideo && it.artist.isNotBlank() }
+                val catalog = Music.recordings(region)
+                if (query != null) {
+                    if (songs.any { RecordingNames.matchesQuery(query, it) }) return@execute
+                    catalog.forQuery(query)
+                } else {
+                    catalog.forArtistPage(browseId.orEmpty(), songs.firstOrNull()?.artist ?: result.title)
+                }
+            }.getOrNull()
+            if (extra.isNullOrEmpty() || closed) return@execute
+            act.runOnUiThread {
+                if (closed || region != Prefs.musicRegion) return@runOnUiThread
+                val known = shown.flatMap { it.items }.filter { it.type == MusicItem.Type.SONG }
+                val added = extra.distinctBy { it.title }.filterNot { song ->
+                    known.any { if (song.playable) it.id == song.id else it.title == song.title && it.artist == song.artist && !it.isVideo }
+                }
+                if (added.isEmpty()) return@runOnUiThread
+                val shelf = MusicSection(act.getString(R.string.music_public_recordings), added, list = added.size <= 8)
+                val at = if (added.size <= 8 && query != null) 0 else minOf(1, shown.size)
+                shown = shown.toMutableList().apply { add(at, shelf) }
+                message.visibility = View.GONE
+                sections.submit(shown)
+            }
+        }
+    }
 
     override fun onBack(): Boolean {
         closed = true
@@ -526,7 +562,7 @@ class MusicPageView(
         val p = page ?: return m
         return if (m.type == MusicItem.Type.SONG && (m.thumb == null || m.subtitle.isBlank()))
             MusicItem(m.type, m.id, m.title, m.subtitle.ifEmpty { p.subtitle.substringBefore(" · ") },
-                m.thumb ?: p.cover, m.playlistId, m.liked)
+                m.thumb ?: p.cover, m.playlistId, m.liked, m.videoType)
         else m
     }
 

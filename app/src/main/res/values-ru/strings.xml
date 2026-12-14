@@ -181,6 +181,7 @@
     <string name="music_artists">Исполнители</string>
     <string name="music_liked">Понравившаяся музыка</string>
     <string name="music_top_result">Лучший результат</string>
+    <string name="music_public_recordings">Треки из открытых плейлистов</string>
     <string name="music_empty">Здесь пока пусто</string>
     <string name="now_playing">Сейчас играет</string>
     <string name="previous">Предыдущий</string>

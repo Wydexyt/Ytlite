@@ -42,6 +42,54 @@ class MusicRegionalTest {
     }
 
     @Test
+    fun artistPlaylistFindsBilingualRecordingButSkipsGreyClipAndOtherArtist() {
+        fun item(type: MusicItem.Type, id: String, title: String, sub: String = "") =
+            MusicItem(type, id, title, sub, null)
+        val artist = item(MusicItem.Type.ARTIST, "UCartist", "Ado")
+        val collection = item(MusicItem.Type.PLAYLIST, "VLPLsongs", "ADO All Songs")
+        val title = "ロックスター - ROCKSTAR"
+        val studio = item(MusicItem.Type.SONG, "", title, "Ado • Ado's Best Adobum • 3:44")
+        val clip = item(MusicItem.Type.SONG, "", title, "Ado • 3:51")
+        val cover = item(MusicItem.Type.SONG, "", title, "Another • Covers • 3:44")
+        var loads = 0
+        val catalog = MusicRecordings({ listOf(artist, collection) }, { id ->
+            assertEquals("VLPLsongs", id)
+            loads++
+            listOf(clip, cover, studio)
+        })
+        for (query in listOf("Ado", "ado rockstar", "ROCKSTAR — Ado", "ロックスター Ado")) {
+            assertEquals(listOf(studio), catalog.forQuery(query))
+        }
+        assertTrue(catalog.forQuery("Ado Odo").isEmpty())
+        assertEquals(1, loads)
+        val entry = SpotifyEntry(SpotifyKind.TRACK, "ROCKSTAR", "Ado", "Ado's Best Adobum", 223154)
+        val options = SpotifyMatch.rank(entry, catalog.byArtist("Ado"), includeUnavailable = true)
+        val row = ImportRow(1, entry, MatchState.PENDING, null).matched(options)
+        assertFalse(options.single().confident)
+        assertSame(studio, row.item)
+        assertEquals(MatchState.MISSING, row.state)
+        val available = item(MusicItem.Type.SONG, "audio", title, studio.subtitle)
+        val found = row.matched(SpotifyMatch.rank(entry, listOf(studio, available), includeUnavailable = true))
+        assertEquals(MatchState.FOUND, found.state)
+        assertSame(available, found.item)
+    }
+
+    @Test
+    fun musicVideoTypeOverridesSongLabel() {
+        for (type in listOf("ATV", "OMV", "UGC", "PODCAST_EPISODE")) {
+            val json = shelf("""
+                "playlistItemData":{"videoId":"id"},
+                "overlay":{"watchEndpoint":{"videoId":"id","watchEndpointMusicSupportedConfigs":{
+                    "watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_$type"}
+                }}}
+            """)
+            val song = Music.sections(json).single().items.single()
+            val entry = SpotifyEntry(SpotifyKind.TRACK, "Blinding Lights", "The Weeknd")
+            assertEquals(type, type == "ATV", SpotifyMatch.rank(entry, listOf(song)).isNotEmpty())
+        }
+    }
+
+    @Test
     fun publicCatalogNeverChangesLikesAndCanFillMissingRecording() {
         val original = Music.sections(shelf(""""index":{"simpleText":"2"}"""))
         val guest = Music.sections(shelf("""

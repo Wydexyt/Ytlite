@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.database.sqlite.transaction
 
 /** Текущий импорт и ручные совпадения. Все обращения с одного рабочего потока. */
-internal class SpotifyStore : SQLiteOpenHelper(App.instance, "spotify.db", null, 1) {
+internal class SpotifyStore : SQLiteOpenHelper(App.instance, "spotify.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE tracks(id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT, playlist TEXT, state TEXT, item TEXT, listIndex INTEGER)")
         db.execSQL("CREATE TABLE choices(source TEXT PRIMARY KEY, item TEXT)")
@@ -14,7 +14,14 @@ internal class SpotifyStore : SQLiteOpenHelper(App.instance, "spotify.db", null,
         db.execSQL("CREATE TABLE playlists(batch TEXT, account TEXT, name TEXT, remote TEXT, PRIMARY KEY(batch, account, name))")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unknown import schema")
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            // Перепроверяем старый автоподбор. Не трогаем выбор пользователя и отправленные записи.
+            db.execSQL("""UPDATE tracks SET state='PENDING', item=NULL
+                WHERE state IN ('PENDING','FOUND','REVIEW','MISSING')
+                AND NOT EXISTS (SELECT 1 FROM choices WHERE choices.source=tracks.source)""")
+        }
+    }
 
     fun rows(): List<ImportRow> = readableDatabase.rawQuery(
         "SELECT id,source,playlist,state,item,listIndex FROM tracks ORDER BY id", null

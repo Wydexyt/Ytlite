@@ -30,6 +30,7 @@
     <string name="spotify_state_found">Matched</string>
     <string name="spotify_state_review">Check match</string>
     <string name="spotify_state_missing">Unmatched</string>
+    <string name="spotify_unavailable">Unavailable on YouTube Music</string>
     <string name="spotify_state_skipped">Skipped</string>
     <string name="spotify_state_saved">Saved</string>
     <string name="spotify_kind_track">Track</string>

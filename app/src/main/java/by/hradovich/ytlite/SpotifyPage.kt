@@ -131,7 +131,7 @@ class SpotifyPage(private val act: MainActivity, parent: ViewGroup) : AppPage {
     }
 
     private fun playable(row: ImportRow): MusicItem? = row.item?.takeIf {
-        (row.state == MatchState.FOUND || row.state == MatchState.SAVED) && it.type == MusicItem.Type.SONG
+        (row.state == MatchState.FOUND || row.state == MatchState.SAVED) && it.playable
     }
 
     private fun label(item: MusicItem) = listOf(item.title, item.subtitle).filter { it.isNotBlank() }.joinToString(" · ")
@@ -152,7 +152,7 @@ class SpotifyPage(private val act: MainActivity, parent: ViewGroup) : AppPage {
         if (!canEdit(latest)) {
             builder.setMessage(item?.let(::label) ?: act.getString(latest.state.label()))
                 .setNegativeButton(R.string.cancel, null)
-            if (item?.type == MusicItem.Type.SONG) {
+            if (item?.playable == true) {
                 builder.setPositiveButton(R.string.spotify_preview) { _, _ -> preview(item) }
             }
             showDialog(builder)
@@ -162,7 +162,7 @@ class SpotifyPage(private val act: MainActivity, parent: ViewGroup) : AppPage {
         val actions = buildList<Pair<Int, () -> Unit>> {
             if (latest.state == MatchState.REVIEW && item != null) {
                 add(R.string.spotify_use_match to { confirmMatch(latest, item) })
-            } else if (item?.type == MusicItem.Type.SONG) {
+            } else if (item?.playable == true) {
                 add(R.string.spotify_preview to { preview(item) })
             }
             add(R.string.spotify_find_manually to { editQuery(latest, SpotifyImport.query(latest.entry)) })
@@ -400,7 +400,9 @@ class SpotifyPage(private val act: MainActivity, parent: ViewGroup) : AppPage {
             source.text = original(entry)
             match.text = row.item?.let { act.getString(R.string.spotify_row_match, label(it)) }.orEmpty()
             match.isVisible = row.item != null
-            state.text = listOf(act.getString(row.state.label()), act.getString(kind), entry.playlist)
+            val status = if (row.state == MatchState.MISSING && row.item != null) R.string.spotify_unavailable
+                else row.state.label()
+            state.text = listOf(act.getString(status), act.getString(kind), entry.playlist)
                 .filter { it.isNotBlank() }.joinToString(" · ")
             state.setTextColor(act.getColor(if (row.state == MatchState.REVIEW) R.color.link else R.color.sub))
             itemView.setOnClickListener { inspect(row) }

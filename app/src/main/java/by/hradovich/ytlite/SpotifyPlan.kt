@@ -15,6 +15,7 @@ data class ImportRow(
 ) {
     fun matched(candidates: List<SpotifyCandidate>): ImportRow {
         val best = candidates.firstOrNull() ?: return copy(state = MatchState.MISSING, item = null)
+        if (best.item.id.isBlank()) return copy(state = MatchState.MISSING, item = best.item)
         return copy(state = if (best.confident) MatchState.FOUND else MatchState.REVIEW, item = best.item)
     }
 
@@ -54,7 +55,7 @@ internal class SpotifyTransfer(
         val item = requireNotNull(row.item)
         when (row.entry.kind) {
             SpotifyKind.TRACK -> {
-                require(item.type == MusicItem.Type.SONG)
+                require(item.playable)
                 if (row.entry.playlist.isBlank()) {
                     like("videoId", item.id)
                 } else if (playlistId == null) {
