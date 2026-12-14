@@ -125,8 +125,13 @@ object SpotifyImport {
 
     fun query(entry: SpotifyEntry) = listOf(entry.title, entry.artist.replace(';', ' ')).joinToString(" ").trim()
 
-    private fun find(entry: SpotifyEntry, query: String): List<SpotifyCandidate> =
-        SpotifyMatch.rank(entry, Music.search(query).flatMap { it.items })
+    private fun find(entry: SpotifyEntry, query: String): List<SpotifyCandidate> {
+        val search = { Music.search(query).flatMap { it.items } }
+        if (!Auth.loggedIn) return SpotifyMatch.rank(entry, search())
+        return SpotifyMatch.searchWithGuestFallback(entry, search) {
+            Music.searchGuest(query).flatMap { it.items }
+        }
+    }
 
     fun candidates(row: ImportRow, query: String, done: (List<MusicItem>?) -> Unit) {
         Net.io.execute {

@@ -648,7 +648,6 @@ class MainActivity : Activity() {
         menu.menu.add(2, PIP, 105, R.string.pip).apply { isCheckable = true; isChecked = Prefs.pip }
         menu.menu.add(2, LANGUAGE, 106, getString(R.string.language_menu, languageName(Prefs.language)))
         menu.menu.add(3, LOG, 107, R.string.error_log)
-        menu.menu.add(3, CHANNEL, 108, getString(R.string.channel_menu, getString(if (Prefs.channel == "beta") R.string.channel_beta else R.string.channel_stable)))
         if (Updates.isBeta) menu.menu.add(3, ROLLBACK, 109, R.string.rollback_title)
         menu.menu.add(3, UPDATE, 110, getString(R.string.check_updates, BuildConfig.VERSION_NAME))
         menu.setOnMenuItemClickListener { item ->

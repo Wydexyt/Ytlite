@@ -43,6 +43,28 @@ object SpotifyMatch {
     private val inlineVersion = Regex("${words("live (?:at|from|in)|концерт (?:в|на)").pattern}.*$")
     private val qualifier = words("version|edit|edition|recording|версия|издание|запись")
 
+    private val instructional = words(
+        "tutorial|how to play|lesson|sheet music|play along|урок|как сыграть|ноты|туториал",
+    )
+    private fun instructional(title: String) = instructional.containsMatchIn(normalize(title))
+
+    internal fun searchWithGuestFallback(
+        entry: SpotifyEntry,
+        primary: () -> List<MusicItem>,
+        guest: () -> List<MusicItem>,
+    ): List<SpotifyCandidate> {
+        val initial = primary()
+        val ranked = rank(entry, initial)
+        if (ranked.any { it.confident }) return ranked
+        val extra = try {
+            guest()
+        } catch (_: java.io.IOException) {
+            // Search failed; preserve the primary results and do not retry the guest request.
+            return ranked
+        }
+        return rank(entry, initial + extra)
+    }
+
     fun rank(entry: SpotifyEntry, candidates: List<MusicItem>): List<SpotifyCandidate> {
         val type = when (entry.kind) {
             SpotifyKind.TRACK -> MusicItem.Type.SONG
@@ -54,6 +76,7 @@ object SpotifyMatch {
         val album = parseTitle(entry.album)
         val ranked = candidates.asSequence()
             .filter { it.type == type && it.id.isNotBlank() }
+            .filterNot { entry.kind == SpotifyKind.TRACK && !instructional(entry.title) && instructional(it.title) }
             .map { score(entry, title, artists, album, it) }
             .sortedWith(compareByDescending<Match> { it.confident }.thenByDescending { it.score })
             .distinctBy { it.item.id }

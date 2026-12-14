@@ -227,4 +227,6 @@
     <string name="import_search_error">Search stopped. Check your connection and resume.</string>
     <string name="import_save_error">Transfer stopped. Check your connection and YouTube account, then resume.</string>
     <string name="import_account_error">Switch back to the YouTube account you started the transfer with.</string>
+    <string name="open_youtube_login_required">YouTube requires sign-in verification. Try opening the video in the official app.</string>
+    <string name="open_youtube_unavailable">YouTube did not make this recording available for playback.</string>
 </resources>

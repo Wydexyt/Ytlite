@@ -88,6 +88,33 @@ class SpotifyMatchTest {
         ))
     }
 
+    @Test
+    fun rockstarTutorialIsNotOfferedAndJapaneseTitleIsNotAutoSelected() {
+        val entry = SpotifyEntry(SpotifyKind.TRACK, "ROCKSTAR", "Ado", "Ado's Best Adobum")
+        val tutorial = song("tutorial", "Ado - ROCKSTAR Piano Tutorial", "Video • Piano Lessons")
+        val localized = song("X6xXbRSt5bs", "ロックスター", "Song • Ado")
+        val live = song("live", "ROCKSTAR (Live)", "Song • Ado")
+        val result = SpotifyMatch.rank(entry, listOf(tutorial, localized, live))
+        assertEquals(setOf(localized.id, live.id), result.map { it.item.id }.toSet())
+        assertTrue(result.none { it.confident })
+    }
+
+    @Test
+    fun usesGuestOnlyWhenPrimaryHasNoConfidentMatch() {
+        val entry = SpotifyEntry(SpotifyKind.TRACK, "ROCKSTAR", "Ado")
+        val original = song("X6xXbRSt5bs", "ROCKSTAR", "Song • Ado")
+        val tutorial = song("tutorial", "ROCKSTAR (Piano Tutorial)", "Video • Piano Lessons")
+        assertEquals(listOf(SpotifyCandidate(original, true)), SpotifyMatch.searchWithGuestFallback(
+            entry, { listOf(original) }, { error("guest must not be queried") },
+        ))
+        assertEquals(listOf(SpotifyCandidate(original, true)), SpotifyMatch.searchWithGuestFallback(
+            entry, { listOf(tutorial) }, { listOf(original) },
+        ))
+        assertTrue(SpotifyMatch.searchWithGuestFallback(
+            entry, { listOf(tutorial) }, { throw java.io.IOException("guest login necessary") },
+        ).isEmpty())
+    }
+
     private fun song(id: String, title: String, subtitle: String) =
         MusicItem(MusicItem.Type.SONG, id, title, subtitle, null)
 }

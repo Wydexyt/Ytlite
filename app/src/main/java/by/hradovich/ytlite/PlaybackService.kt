@@ -236,7 +236,14 @@ class PlaybackService : MediaSessionService() {
                         player.clearMediaItems()
                         // 18+ со входом откроется в веб-плеере — сообщение не нужно
                         if (!(e is AgeGateException && Auth.loggedIn)) {
-                            Toast.makeText(this@PlaybackService, getString(R.string.open_failed, e.message), Toast.LENGTH_LONG).show()
+                            val reason = when (e) {
+                                is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException ->
+                                    getString(R.string.open_youtube_login_required)
+                                is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException ->
+                                    getString(R.string.open_youtube_unavailable)
+                                else -> e.message
+                            }
+                            Toast.makeText(this@PlaybackService, getString(R.string.open_failed, reason), Toast.LENGTH_LONG).show()
                         }
                         f.setException(e)
                     }

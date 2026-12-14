@@ -223,4 +223,6 @@
     <string name="import_search_error">Поиск остановлен. Проверьте подключение и продолжите поиск.</string>
     <string name="import_save_error">Перенос остановлен. Проверьте подключение и аккаунт YouTube, затем продолжите перенос.</string>
     <string name="import_account_error">Вернитесь в аккаунт YouTube, с которым начали перенос.</string>
+    <string name="open_youtube_login_required">YouTube требует входа и проверки. Попробуйте открыть видео в официальном приложении.</string>
+    <string name="open_youtube_unavailable">YouTube не разрешил воспроизвести эту запись.</string>
 </resources>

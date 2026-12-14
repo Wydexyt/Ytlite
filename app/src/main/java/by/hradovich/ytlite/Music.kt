@@ -78,7 +78,11 @@ object Music {
         ?: (runCatching { YoutubeParsingHelper.getYoutubeMusicClientVersion() }.getOrNull() ?: FALLBACK_VERSION)
             .also { version = it }
 
-    fun post(endpoint: String, body: JSONObject, query: String = "", accountId: String? = null): JSONObject {
+    fun post(endpoint: String, body: JSONObject, query: String = "", accountId: String? = null): JSONObject =
+        request(endpoint, body, query, accountId, guestSearch = false)
+
+    private fun request(endpoint: String, body: JSONObject, query: String = "",
+                        accountId: String? = null, guestSearch: Boolean): JSONObject {
         val ver = clientVersion()
         body.put(
             "context", JSONObject().put(
@@ -97,14 +101,14 @@ object Music {
             .header("X-Youtube-Client-Version", ver)
             .header("Referer", "$ORIGIN/")
         // При длительном переносе пользователь мог сменить аккаунт между запросами.
-        val (requestAccount, headers) = synchronized(Auth) {
+        val (requestAccount, headers) = if (guestSearch) null to emptyMap() else synchronized(Auth) {
             val id = Auth.active?.id
             if (accountId != null && (id != accountId || !Auth.loggedIn)) throw IOException()
             id to Auth.headers(ORIGIN)
         }
         headers.forEach { (k, v) -> rb.header(k, v) }
         Net.http.newCall(rb.build()).execute().use { r ->
-            synchronized(Auth) {
+            if (!guestSearch) synchronized(Auth) {
                 if (Auth.active?.id == requestAccount) Auth.merge(r.headers("Set-Cookie"))
             }
             if (!r.isSuccessful) throw IOException(Lang.str(R.string.err_http, r.code))
@@ -138,6 +142,10 @@ object Music {
     fun home(): List<MusicSection> = sections(post("browse", JSONObject().put("browseId", "FEmusic_home")))
 
     fun search(q: String): List<MusicSection> = sections(post("search", JSONObject().put("query", q)))
+
+    /** Search only: do not read/write account cookies or populate account likes. */
+    internal fun searchGuest(q: String): List<MusicSection> =
+        sections(request("search", JSONObject().put("query", q), guestSearch = true), trackLikes = false)
 
     /** Библиотека: понравившиеся треки, плейлисты, альбомы, исполнители. */
     fun library(): List<MusicSection> {
@@ -280,14 +288,14 @@ object Music {
     )
 
     /** Полки страницы: карусели (карточки) и списки (треки). */
-    fun sections(root: JSONObject): List<MusicSection> {
+    fun sections(root: JSONObject, trackLikes: Boolean = true): List<MusicSection> {
         val out = ArrayList<MusicSection>()
         fun visit(n: Any?) {
             when (n) {
                 is JSONObject -> {
                     for (k in SHELVES) {
                         val r = n.optJSONObject(k) ?: continue
-                        shelf(k, r)?.let { out += it }
+                        shelf(k, r, trackLikes)?.let { out += it }
                         return
                     }
                     val keys = n.keys()
@@ -303,7 +311,7 @@ object Music {
         return out
     }
 
-    private fun shelf(kind: String, r: JSONObject): MusicSection? {
+    private fun shelf(kind: String, r: JSONObject, trackLikes: Boolean): MusicSection? {
         if (kind == "musicCardShelfRenderer") {
             // «Лучший результат» в поиске
             val nav = r.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optJSONObject("navigationEndpoint")
@@ -317,7 +325,7 @@ object Music {
         val items = (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             o.optJSONObject("musicTwoRowItemRenderer")?.let { twoRow(it) }
-                ?: o.optJSONObject("musicResponsiveListItemRenderer")?.let { responsive(it) }
+                ?: o.optJSONObject("musicResponsiveListItemRenderer")?.let { responsive(it, trackLikes) }
         }
         if (items.isEmpty()) return null
         val list = kind == "musicShelfRenderer" || kind == "musicPlaylistShelfRenderer" ||
@@ -336,7 +344,7 @@ object Music {
         return fromNav(nav, r.optJSONObject("title").text(), r.optJSONObject("subtitle").text(), thumb(r.optJSONObject("thumbnailRenderer")))
     }
 
-    private fun responsive(r: JSONObject): MusicItem? {
+    private fun responsive(r: JSONObject, trackLikes: Boolean = true): MusicItem? {
         val cols = r.optJSONArray("flexColumns") ?: JSONArray()
         fun col(i: Int) = cols.optJSONObject(i)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text").text()
         val title = col(0)
@@ -346,7 +354,7 @@ object Music {
             ?: find(r.optJSONObject("overlay"), "watchEndpoint")?.optString("videoId")?.ifEmpty { null }
             ?: cols.optJSONObject(0)?.let { find(it, "watchEndpoint") }?.optString("videoId")?.ifEmpty { null }
         if (vid != null) {
-            val liked = find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
+            val liked = trackLikes && find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
             if (liked) Likes.seen(vid, true)
             val duration = r.optJSONArray("fixedColumns")?.optJSONObject(0)
                 ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text").text()
