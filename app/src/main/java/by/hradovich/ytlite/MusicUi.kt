@@ -320,6 +320,7 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
         list.layoutManager = LinearLayoutManager(act)
         list.adapter = adapter
         chips.forEachIndexed { i, c -> c.setOnClickListener { select(i) } }
+        root.findViewById<View>(R.id.mSpotify).setOnClickListener { act.openSpotifyImport() }
         mark()
         refresh.setColorSchemeColors(0xFFFF0033.toInt())
         refresh.setProgressBackgroundColorSchemeColor(0xFF272727.toInt())

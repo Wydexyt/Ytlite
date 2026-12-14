@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spotify_import">Import from Spotify</string>
+    <string name="spotify_file_hint">Choose an Exportify CSV or a YourLibrary.json or Playlist1.json file from your Spotify data export.</string>
+    <string name="spotify_search_hint">Search sends track, album, and artist names to YouTube Music.</string>
+    <string name="spotify_pick">Choose file</string>
+    <string name="spotify_replace">Replace file</string>
+    <string name="spotify_replace_message">A new file replaces the current results. Manually chosen matches are kept and reused.</string>
+    <string name="spotify_clear_message">Clear all local progress and manually chosen matches? Items saved on YouTube stay in your account.</string>
+    <string name="spotify_start">Find matches</string>
+    <string name="spotify_continue">Continue search</string>
+    <string name="spotify_pause">Pause</string>
+    <string name="spotify_pausing">Pausing…</string>
+    <string name="spotify_reading">Reading file…</string>
+    <string name="spotify_searching">Finding matches…</string>
+    <string name="spotify_saving">Saving to YouTube…</string>
+    <string name="spotify_play_found">Play matched tracks</string>
+    <string name="spotify_save_account">Save to YouTube</string>
+    <string name="spotify_save_current_account">Current YouTube account</string>
+    <string name="spotify_save_message">Save %2$d matched entries to %1$s? This creates private playlists with the original names, likes matched library tracks, saves albums, and subscribes to artists included in the import. Duplicate entries are skipped.</string>
+    <string name="spotify_save_partial">Some entries are still pending or need review. You can save the available matches now. Tracks matched and saved later are added to the end of their playlists.</string>
+    <string name="spotify_save_uncertain">A connection error interrupted the transfer. Check the last playlist on YouTube. Retrying may create a duplicate.</string>
+    <string name="spotify_filter_all">All %1$d</string>
+    <string name="spotify_filter_found">Matched %1$d</string>
+    <string name="spotify_filter_review">Review %1$d</string>
+    <string name="spotify_filter_missing">Unmatched %1$d</string>
+    <string name="spotify_filter_empty">No entries in this filter</string>
+    <string name="spotify_counts">%1$d pending · %2$d saved · %3$d skipped</string>
+    <string name="spotify_state_pending">Pending</string>
+    <string name="spotify_state_found">Matched</string>
+    <string name="spotify_state_review">Check match</string>
+    <string name="spotify_state_missing">Unmatched</string>
+    <string name="spotify_state_skipped">Skipped</string>
+    <string name="spotify_state_saved">Saved</string>
+    <string name="spotify_kind_track">Track</string>
+    <string name="spotify_kind_album">Album</string>
+    <string name="spotify_kind_artist">Artist</string>
+    <string name="spotify_row_match">YouTube Music · %1$s</string>
+    <string name="spotify_find_manually">Search YouTube Music</string>
+    <string name="spotify_preview">Play preview</string>
+    <string name="spotify_use_match">Use this match</string>
+    <string name="spotify_skip">Skip entry</string>
+    <string name="spotify_no_candidates">No matches. Try editing the search.</string>
+    <string name="spotify_search_failed">Search failed. Try again.</string>
+</resources>

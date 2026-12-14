@@ -78,7 +78,7 @@ object Music {
         ?: (runCatching { YoutubeParsingHelper.getYoutubeMusicClientVersion() }.getOrNull() ?: FALLBACK_VERSION)
             .also { version = it }
 
-    fun post(endpoint: String, body: JSONObject, query: String = ""): JSONObject {
+    fun post(endpoint: String, body: JSONObject, query: String = "", accountId: String? = null): JSONObject {
         val ver = clientVersion()
         body.put(
             "context", JSONObject().put(
@@ -96,9 +96,17 @@ object Music {
             .header("X-Youtube-Client-Name", "67")
             .header("X-Youtube-Client-Version", ver)
             .header("Referer", "$ORIGIN/")
-        Auth.headers(ORIGIN).forEach { (k, v) -> rb.header(k, v) }
+        // При длительном переносе пользователь мог сменить аккаунт между запросами.
+        val (requestAccount, headers) = synchronized(Auth) {
+            val id = Auth.active?.id
+            if (accountId != null && (id != accountId || !Auth.loggedIn)) throw IOException()
+            id to Auth.headers(ORIGIN)
+        }
+        headers.forEach { (k, v) -> rb.header(k, v) }
         Net.http.newCall(rb.build()).execute().use { r ->
-            Auth.merge(r.headers("Set-Cookie"))
+            synchronized(Auth) {
+                if (Auth.active?.id == requestAccount) Auth.merge(r.headers("Set-Cookie"))
+            }
             if (!r.isSuccessful) throw IOException(Lang.str(R.string.err_http, r.code))
             return JSONObject(r.body?.string().orEmpty())
         }
@@ -147,8 +155,8 @@ object Music {
     }
 
     /** Альбом, плейлист или исполнитель. */
-    fun page(browseId: String): MusicPage {
-        val j = post("browse", JSONObject().put("browseId", browseId))
+    fun page(browseId: String, accountId: String? = null): MusicPage {
+        val j = post("browse", JSONObject().put("browseId", browseId), accountId = accountId)
         val h = HEADERS.firstNotNullOfOrNull { find(j, it) }
         val title = h?.optJSONObject("title").text()
         val strap = h?.optJSONObject("straplineTextOne").text()
@@ -340,7 +348,10 @@ object Music {
         if (vid != null) {
             val liked = find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
             if (liked) Likes.seen(vid, true)
-            return MusicItem(MusicItem.Type.SONG, vid, title, sub, th, liked = liked)
+            val duration = r.optJSONArray("fixedColumns")?.optJSONObject(0)
+                ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text").text()
+            val subtitle = if (duration.contains(':') && !sub.endsWith(duration) && sub.isNotBlank()) "$sub • $duration" else sub
+            return MusicItem(MusicItem.Type.SONG, vid, title, subtitle, th, liked = liked)
         }
         val nav = r.optJSONObject("navigationEndpoint") ?: return null
         return fromNav(nav, title, sub, th)

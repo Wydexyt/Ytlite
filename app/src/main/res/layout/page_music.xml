@@ -4,23 +4,34 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
-    <LinearLayout
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="48dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="12dp">
+        android:scrollbars="none">
 
-        <TextView
-            android:id="@+id/mHome"
-            style="@style/Chip"
-            android:text="@string/music_home" />
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
 
-        <TextView
-            android:id="@+id/mLibrary"
-            style="@style/Chip"
-            android:text="@string/library" />
-    </LinearLayout>
+            <TextView
+                android:id="@+id/mHome"
+                style="@style/Chip"
+                android:text="@string/music_home" />
+
+            <TextView
+                android:id="@+id/mLibrary"
+                style="@style/Chip"
+                android:text="@string/library" />
+
+            <TextView
+                android:id="@+id/mSpotify"
+                style="@style/Chip"
+                android:text="@string/spotify_import" />
+        </LinearLayout>
+    </HorizontalScrollView>
 
     <FrameLayout
         android:layout_width="match_parent"

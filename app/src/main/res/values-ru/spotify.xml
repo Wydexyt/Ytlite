@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spotify_import">Импорт из Spotify</string>
+    <string name="spotify_file_hint">Выберите CSV из Exportify или файл YourLibrary.json или Playlist1.json из выгрузки данных Spotify.</string>
+    <string name="spotify_search_hint">Поиск отправляет названия треков, альбомов и имена исполнителей в YouTube Music.</string>
+    <string name="spotify_pick">Выбрать файл</string>
+    <string name="spotify_replace">Заменить файл</string>
+    <string name="spotify_replace_message">Новый файл заменит текущие результаты. Совпадения, выбранные вручную, сохранятся для следующих импортов.</string>
+    <string name="spotify_clear_message">Удалить весь локальный прогресс и совпадения, выбранные вручную? Сохранённое на YouTube останется в аккаунте.</string>
+    <string name="spotify_start">Найти совпадения</string>
+    <string name="spotify_continue">Продолжить поиск</string>
+    <string name="spotify_pause">Приостановить</string>
+    <string name="spotify_pausing">Приостановка…</string>
+    <string name="spotify_reading">Чтение файла…</string>
+    <string name="spotify_searching">Поиск совпадений…</string>
+    <string name="spotify_saving">Сохранение на YouTube…</string>
+    <string name="spotify_play_found">Слушать найденное</string>
+    <string name="spotify_save_account">Сохранить на YouTube</string>
+    <string name="spotify_save_current_account">текущий аккаунт YouTube</string>
+    <string name="spotify_save_message">Сохранить найденные позиции (%2$d) в %1$s? Приложение создаст приватные плейлисты с исходными названиями, поставит отметки «Нравится» трекам из медиатеки, сохранит альбомы и подпишется на исполнителей из импорта. Дубли будут пропущены.</string>
+    <string name="spotify_save_partial">Поиск или проверка ещё не завершены. Можно сохранить уже найденное. Треки, которые вы найдёте и сохраните позже, добавятся в конец своих плейлистов.</string>
+    <string name="spotify_save_uncertain">После обрыва связи проверьте последний плейлист на YouTube. Повторный запрос может создать дубликат.</string>
+    <string name="spotify_filter_all">Все %1$d</string>
+    <string name="spotify_filter_found">Найдено %1$d</string>
+    <string name="spotify_filter_review">Проверить %1$d</string>
+    <string name="spotify_filter_missing">Не найдено %1$d</string>
+    <string name="spotify_filter_empty">В этом фильтре нет позиций</string>
+    <string name="spotify_counts">В очереди %1$d · сохранено %2$d · пропущено %3$d</string>
+    <string name="spotify_state_pending">В очереди</string>
+    <string name="spotify_state_found">Найдено</string>
+    <string name="spotify_state_review">Проверить совпадение</string>
+    <string name="spotify_state_missing">Не найдено</string>
+    <string name="spotify_state_skipped">Пропущено</string>
+    <string name="spotify_state_saved">Сохранено</string>
+    <string name="spotify_kind_track">Трек</string>
+    <string name="spotify_kind_album">Альбом</string>
+    <string name="spotify_kind_artist">Исполнитель</string>
+    <string name="spotify_row_match">YouTube Music · %1$s</string>
+    <string name="spotify_find_manually">Искать в YouTube Music</string>
+    <string name="spotify_preview">Прослушать</string>
+    <string name="spotify_use_match">Выбрать совпадение</string>
+    <string name="spotify_skip">Пропустить позицию</string>
+    <string name="spotify_no_candidates">Совпадений нет. Измените запрос.</string>
+    <string name="spotify_search_failed">Поиск не удался. Попробуйте ещё раз.</string>
+</resources>

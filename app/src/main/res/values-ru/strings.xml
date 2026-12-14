@@ -217,4 +217,10 @@
         <item quantity="many">%1$s ответов</item>
         <item quantity="other">%1$s ответа</item>
     </plurals>
+    <string name="import_file_error">Не удалось прочитать файл. Выберите CSV из Exportify или распакованный JSON библиотеки или плейлистов Spotify.</string>
+    <string name="import_too_large">Выберите файл поменьше (до 8 МБ и 10 000 записей).</string>
+    <string name="import_storage_error">Не удалось сохранить прогресс. Проверьте свободное место.</string>
+    <string name="import_search_error">Поиск остановлен. Проверьте подключение и продолжите поиск.</string>
+    <string name="import_save_error">Перенос остановлен. Проверьте подключение и аккаунт YouTube, затем продолжите перенос.</string>
+    <string name="import_account_error">Вернитесь в аккаунт YouTube, с которым начали перенос.</string>
 </resources>

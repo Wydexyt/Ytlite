@@ -287,6 +287,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        SpotifyImport.onLibraryChanged = ::onMusicLibraryChanged
         started = true
         val f = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
         future = f
@@ -304,6 +305,7 @@ class MainActivity : Activity() {
     private var leftPipAt = 0L
 
     override fun onStop() {
+        SpotifyImport.onLibraryChanged = null
         // окно «картинки в картинке» закрыли — как в YouTube, видео останавливается
         if (android.os.SystemClock.elapsedRealtime() - leftPipAt < 1500) controller?.pause()
         started = false
@@ -461,6 +463,29 @@ class MainActivity : Activity() {
     fun onMusicHidden() = updateMini()
 
     fun onMusicLibraryChanged() = musicTab.libraryChanged()
+
+    fun openSpotifyImport() = openPage(SpotifyPage(this, pagesBox))
+
+    fun pickSpotifyFile() {
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // Файловые менеджеры часто отдают CSV и JSON как обычный текст или бинарный файл.
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(picker, SPOTIFY_FILE)
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, R.string.import_file_error, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SPOTIFY_FILE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        SpotifyImport.read(uri)
+        if (pages.lastOrNull() !is SpotifyPage) openSpotifyImport()
+    }
 
     fun openHistory() = openPage(HistoryPage(this, pagesBox))
 
@@ -885,6 +910,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val SPOTIFY_FILE = 701
         const val EXTRA_EXPAND = "expand"
         private const val MUSIC_TAB = 2
         private const val LIBRARY_TAB = 3
