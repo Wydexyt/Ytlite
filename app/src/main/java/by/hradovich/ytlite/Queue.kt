@@ -152,6 +152,10 @@ object Queue {
 
     fun poll(): QItem? = entries.removeFirstOrNull()?.item?.also { changed() }
 
+    /** После отказа не запускаем видео, радио или повтор всего недоступного списка. */
+    fun pollMusic(session: Long): QItem? =
+        if (session == musicSession && items.firstOrNull()?.music == true) poll() else null
+
     fun played(q: QItem) {
         val last = history.lastOrNull()
         if (last?.id == q.id && last.music == q.music) return

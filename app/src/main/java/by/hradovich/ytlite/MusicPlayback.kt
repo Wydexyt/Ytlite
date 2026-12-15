@@ -3,7 +3,7 @@ package by.hradovich.ytlite
 import org.json.JSONObject
 import java.io.IOException
 
-internal class MusicVerificationRequired : IOException()
+internal class MusicVerificationRequired : IOException("YouTube Music: требуется вход или проверка аккаунта")
 internal class MusicUnavailable(val unplayable: Boolean = false) : IOException()
 
 internal object MusicPlayerResponse {

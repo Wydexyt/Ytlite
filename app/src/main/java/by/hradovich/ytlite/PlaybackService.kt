@@ -377,15 +377,33 @@ class PlaybackService : MediaLibraryService() {
             if (status == 401 || status == 403 || status == 429) return false
         }
         retriedToken = requests.token
-        refreshLinks(id)
+        refreshLinks(id, skipOnFailure = error.trackUnavailable())
         return true
     }
 
+    private fun PlaybackException.trackUnavailable() = when (httpFailure()?.responseCode) {
+        403, 404, 410 -> true
+        else -> false
+    }
+
+    private fun continueMusic(item: MediaItem?, sessionId: Long) {
+        if (!isMusic(item) || !player.playWhenReady || requests.pending ||
+            player.currentMediaItem?.mediaId != item?.mediaId || source(item)?.currentAccount() != true ||
+            sessionId != Queue.musicSession) return
+        if (sleepAtEnd) {
+            sleepAtEnd = false
+            listeners()
+            return
+        }
+        Queue.pollMusic(sessionId)?.let { play(it, automatic = true) }
+    }
+
     /** Получить свежие ссылки и продолжить с той же позиции. */
-    private fun refreshLinks(id: String, resume: Boolean = false) {
+    private fun refreshLinks(id: String, resume: Boolean = false, skipOnFailure: Boolean = false) {
         val item = player.currentMediaItem ?: return
         val previous = source(item)
         val token = requests.token
+        val sessionId = Queue.musicSession
         val music = isMusic(item)
         Net.io.execute {
             val active = { token == requests.token && previous?.currentAccount() != false }
@@ -405,8 +423,13 @@ class PlaybackService : MediaLibraryService() {
             }.onFailure { ErrorLog.log("Повтор $id", it) }
             main.post {
                 if (refreshingToken == token) refreshingToken = null
-                val r = result.getOrNull() ?: return@post
-                if (token != requests.token || player.currentMediaItem?.mediaId != id || !r.currentAccount()) return@post
+                if (token != requests.token || player.currentMediaItem?.mediaId != id) return@post
+                val r = result.getOrNull()
+                if (r == null) {
+                    if (skipOnFailure) continueMusic(item, sessionId)
+                    return@post
+                }
+                if (!r.currentAccount()) return@post
                 resolved[id to music] = r
                 r.resolvedAt = android.os.SystemClock.elapsedRealtime()
                 applyQuality(r)
@@ -518,7 +541,7 @@ class PlaybackService : MediaLibraryService() {
             // Ссылка привязана к выходному IP. Берём соединение, которым получали именно эту ссылку.
             val r = source(mediaItem) ?: throw IllegalStateException("not prepared")
             r.remote?.let { remote ->
-                val http = OkHttpDataSource.Factory(remote.client)
+                val http = OkHttpDataSource.Factory(remote.playbackClient { r.currentAccount() })
                 return build(requireNotNull(r.audio), mediaItem, DataSource.Factory {
                     RemoteAudioDataSource(http.createDataSource(), remote.size)
                 })
@@ -747,6 +770,9 @@ class PlaybackService : MediaLibraryService() {
                     java.io.IOException("$provider $detail size=${remote.size}")
                 }
                 ErrorLog.log("Воспроизведение $id (${error.errorCodeName})", safe)
+                if (error.trackUnavailable()) {
+                    continueMusic(item, Queue.musicSession)
+                }
             }
         }
 
@@ -844,11 +870,13 @@ class PlaybackService : MediaLibraryService() {
     ).build()
 
     /** Включить элемент очереди (потоки получаем в фоне). */
-    fun play(q: QItem, skipOnFailure: Boolean = true, onVerification: (() -> Unit)? = null) {
+    fun play(q: QItem, skipOnFailure: Boolean = true, automatic: Boolean = false,
+             onVerification: (() -> Unit)? = null) {
         if (!q.music) Queue.leaveMusic()
         val route = if (q.music) MusicProxy.route else null
         val config = MusicFallback.current
         val accountId = route?.accountFor(Auth.active?.id)
+        val sessionId = Queue.musicSession
         val token = requests.begin()
         Streams.prefetch(q.id, q.music)
         Net.io.execute {
@@ -857,10 +885,18 @@ class PlaybackService : MediaLibraryService() {
             }.onFailure { ErrorLog.log("Очередь ${q.id}", it) }
             main.post {
                 if (!requests.finish(token)) return@post
+                if (automatic && sessionId != Queue.musicSession) return@post
                 if (q.music && (config !== MusicFallback.current || route !== MusicProxy.route ||
                         route?.accountFor(Auth.active?.id) != accountId)) return@post
                 val item = result.getOrElse {
                     if (it is MusicVerificationRequired) {
+                        if (q.music && automatic && player.playWhenReady && skipOnFailure && onVerification == null) {
+                            val next = Queue.pollMusic(sessionId)
+                            if (next != null) {
+                                play(next, automatic = true)
+                                return@post
+                            }
+                        }
                         requests.cancel()
                         if (onVerification != null) onVerification()
                         else Toast.makeText(this, R.string.open_youtube_login_required, Toast.LENGTH_LONG).show()
@@ -871,7 +907,9 @@ class PlaybackService : MediaLibraryService() {
                     Toast.makeText(this, getString(R.string.open_failed, reason), Toast.LENGTH_LONG).show()
                     if (skipOnFailure && q.music) {
                         // При отказе всей подборки не запускаем её по кругу через «повторять всё».
-                        Queue.poll()?.let { next -> play(next) }
+                        if (!automatic || player.playWhenReady) {
+                            Queue.pollMusic(sessionId)?.let { next -> play(next, automatic = automatic) }
+                        }
                     } else if (skipOnFailure) playNext(fromUser = false) else {
                         requests.cancel()
                         Queue.leaveMusic()
@@ -884,7 +922,8 @@ class PlaybackService : MediaLibraryService() {
                 val from = if (q.music || source(item)?.live?.isNotEmpty() == true) C.TIME_UNSET else Prefs.resumePosition(q.id)
                 player.setMediaItem(item, from)
                 player.prepare()
-                player.play()
+                // Автопереход сохраняет playWhenReady, в том числе паузу во время загрузки.
+                if (!automatic) player.play()
             }
         }
     }
@@ -924,14 +963,14 @@ class PlaybackService : MediaLibraryService() {
      * Кнопка «следующее» работает всегда, даже с выключенным автовоспроизведением.
      */
     fun playNext(fromUser: Boolean) {
-        Queue.poll()?.let { play(it); return }
+        Queue.poll()?.let { play(it, automatic = !fromUser && it.music); return }
         val cur = player.currentMediaItem ?: return
         val music = isMusic(cur)
         // музыка: «повторять всё» — список заново
         if (music && Prefs.musicRepeat == 1 && Queue.source.isNotEmpty()) {
             val list = if (Queue.shuffled) Queue.source.shuffled() else Queue.source
             Queue.startMusic(Queue.source, list.drop(1), Queue.shuffled)
-            play(list[0])
+            play(list[0], automatic = !fromUser)
             return
         }
         if (!fromUser && !(if (music) Prefs.musicRadio else Prefs.autoplay)) return
@@ -945,7 +984,7 @@ class PlaybackService : MediaLibraryService() {
                 if (!requests.finish(token) || next.isNullOrEmpty() || musicSession != Queue.musicSession) return@post
                 // для музыки «радио» — сразу несколько треков в очередь
                 if (music) Queue.addRadio(next.drop(1))
-                play(next.first())
+                play(next.first(), automatic = !fromUser && music)
             }
         }
     }

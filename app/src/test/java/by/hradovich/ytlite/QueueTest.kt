@@ -13,6 +13,21 @@ class QueueTest {
     }
 
     @Test
+    fun failedMusicOnlyAdvancesWithinTheCurrentQueue() {
+        val next = item("next")
+        val video = item("video", music = false)
+        Queue.startMusic(listOf(next), listOf(next), shuffle = false)
+        val session = Queue.musicSession
+        Queue.addLast(video)
+        assertEquals(next, Queue.pollMusic(session))
+        assertEquals(null, Queue.pollMusic(session))
+        assertEquals(video, Queue.items.single())
+        Queue.startMusic(listOf(next), listOf(next), shuffle = false)
+        assertEquals(null, Queue.pollMusic(session))
+        assertEquals(next, Queue.items.single())
+    }
+
+    @Test
     fun continuingPlaylistAddsHiddenTracksOnlyToTheSessionThatStartedIt() {
         val first = item("C7YQq-nup3A")
         val later = item("X6xXbRSt5bs")

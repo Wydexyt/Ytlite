@@ -13,6 +13,7 @@ import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
 import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.IOException
 
 class MusicFallbackTest {
@@ -111,6 +112,70 @@ class MusicFallbackTest {
             returned = invalid
             assertThrows(IOException::class.java) { client.newCall(request).execute().close() }
         }
+    }
+
+    @Test
+    fun missingNewPipeStreamsCanUseBackupWithoutTreatingOtherErrorsAsAvailability() {
+        val constructor = StreamInfo.StreamExtractException::class.java.getDeclaredConstructor(String::class.java)
+        constructor.isAccessible = true
+        val missing = constructor.newInstance("Could not get any stream. See error variable to get further details.")
+        assertTrue(MusicFallback.eligible(missing))
+        assertFalse(MusicFallback.eligible(constructor.newInstance("Unexpected metadata")))
+        missing.initCause(AgeRestrictedContentException("restricted"))
+        assertFalse(MusicFallback.eligible(missing))
+    }
+
+    @Test
+    fun rejectedRangeRenewsOnceAndContinuesAtTheSameByte() {
+        val seen = mutableListOf<String>()
+        var updates = 0
+        val client = primary.mediaClient(OkHttpClient(), 3120057L) {
+            updates++
+            primary.base.resolve("/new")
+        }.newBuilder().addInterceptor {
+            val q = it.request()
+            val range = requireNotNull(q.header("Range")).removePrefix("bytes=")
+            seen += q.url.encodedPath + ":" + range
+            assertNull(q.header("Cookie"))
+            assertNull(q.header("Authorization"))
+            when (q.url.encodedPath) {
+                "/old" -> response(q, 302).header("Location", "/old-audio").build()
+                "/new" -> response(q, 302).header("Location", "/new-audio").build()
+                "/new-audio" -> audio(q, "bytes $range/3120057")
+                else -> response(q, 403).build()
+            }
+        }.build()
+        for (range in listOf("1048576-1310719", "1310720-1572863")) {
+            val q = Request.Builder().url(primary.base.resolve("/old")!!).header("Range", "bytes=$range")
+                .header("Cookie", "private").header("Authorization", "private").build()
+            client.newCall(q).execute().use { assertEquals(206, it.code) }
+        }
+        assertEquals(1, updates)
+        assertEquals(listOf("/old:1048576-1310719", "/old-audio:1048576-1310719",
+            "/new:1048576-1310719", "/new-audio:1048576-1310719",
+            "/new:1310720-1572863", "/new-audio:1310720-1572863"), seen)
+    }
+
+    @Test
+    fun noRenewalLoopOrFormatSwitchOnDenial() {
+        for ((status, start) in listOf(401 to 1048576, 429 to 1048576, 403 to 0, 403 to 1051810)) {
+            var calls = 0
+            var updates = 0
+            val client = primary.mediaClient(OkHttpClient(), 3120057L) {
+                updates++
+                primary.base.resolve("/new")
+            }.newBuilder().addInterceptor {
+                calls++
+                response(it.request(), status).build()
+            }.build()
+            val q = Request.Builder().url(primary.base).header("Range", "bytes=$start-${start + 262143}").build()
+            client.newCall(q).execute().use { assertEquals(status, it.code) }
+            val expected = if (status == 403 && start > 0) 1 else 0
+            assertEquals(expected, updates)
+            assertEquals(1 + expected, calls)
+        }
+        assertNull(primary.format(id, JSONObject(body.replace("140", "251")), "140"))
+        assertNull(primary.format("different", JSONObject(body), "140"))
     }
 
     @Test

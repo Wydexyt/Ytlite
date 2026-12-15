@@ -9,8 +9,11 @@ import org.json.JSONObject
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
 import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Адреса задаёт пользователь. Один дополнительный сервер, без обхода публичных списков. */
 internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
@@ -45,32 +48,51 @@ internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
         }
     }
 
-    fun audio(id: String, json: JSONObject): HttpUrl? {
+    fun audio(id: String, json: JSONObject): HttpUrl? = format(id, json)?.first
+
+    fun format(id: String, json: JSONObject, requiredItag: String? = null): Pair<HttpUrl, String>? {
         if ((!piped || json.has("videoId")) && json.optString("videoId") != id) return null
         if (json.has("error") || json.optBoolean("liveNow") || json.optBoolean("livestream")) return null
         val formats = json.optJSONArray(if (piped) "audioStreams" else "adaptiveFormats") ?: return null
         for (itag in listOf("140", "139")) for (i in 0 until formats.length()) {
             val f = formats.optJSONObject(i) ?: continue
-            if (f.optString("itag") != itag) continue
+            if (f.optString("itag") != itag || (requiredItag != null && requiredItag != itag)) continue
             val mime = f.optString(if (piped) "mimeType" else "type").substringBefore(';').trim()
             if (mime != "audio/mp4") continue
             val raw = f.optString("url")
             if (raw.isBlank() || raw == "null") continue
             val url = base.resolve(raw) ?: continue
-            if (accepts(url)) return url
+            if (accepts(url)) return url to itag
         }
         return null
     }
 
     /** Одна политика для пробы и Media3. Проверка адреса происходит до каждого нового соединения. */
-    fun mediaClient(client: OkHttpClient, expectedTotal: Long? = null): OkHttpClient = client.newBuilder()
-        .followRedirects(false)
-        .addInterceptor { chain ->
-            var request = chain.request().newBuilder()
+    fun mediaClient(client: OkHttpClient, expectedTotal: Long? = null,
+                    renew: (() -> HttpUrl?)? = null): OkHttpClient {
+        val attempted = AtomicBoolean()
+        val replacement = AtomicReference<HttpUrl?>()
+        return client.newBuilder().followRedirects(false).addInterceptor { chain ->
+            val initial = chain.request().newBuilder()
                 .removeHeader("Cookie").removeHeader("Authorization").removeHeader("Proxy-Authorization").build()
-            repeat(4) {
+            var request = replacement.get()?.let { initial.newBuilder().url(it).build() } ?: initial
+            var redirects = 0
+            while (redirects <= 3) {
                 if (request.method != "GET" || !accepts(request.url)) throw IOException("Untrusted audio URL")
                 val response = chain.proceed(request)
+                // После начала трека сервер иногда отклоняет следующий Range. Не сбрасываем
+                // буфер Media3 и не меняем смещение. На весь сеанс чтения — одно обновление.
+                if (response.code == 403 && renew != null && expectedTotal != null &&
+                    request.header("Range")?.matches(Regex("bytes=[1-9][0-9]*-[0-9]+")) == true &&
+                    !chain.call().isCanceled() && attempted.compareAndSet(false, true)) {
+                    val url = try { renew() } catch (_: IOException) { null } catch (_: org.json.JSONException) { null }
+                    if (url == null || !accepts(url) || chain.call().isCanceled()) return@addInterceptor response
+                    response.close()
+                    replacement.set(url)
+                    request = initial.newBuilder().url(url).build()
+                    redirects = 0
+                    continue
+                }
                 if (!response.isRedirect) {
                     if (response.isSuccessful && !validMedia(response, request.header("Range"), expectedTotal)) {
                         response.close()
@@ -79,11 +101,13 @@ internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
                     return@addInterceptor response
                 }
                 val next = response.use { it.header("Location")?.let(request.url::resolve) }
+                redirects++
                 if (next == null) throw IOException("Invalid audio redirect")
                 request = request.newBuilder().url(next).build()
             }
             throw IOException("Too many audio redirects")
         }.build()
+    }
 
     private fun validMedia(response: Response, range: String?, expectedTotal: Long?): Boolean {
         if (response.header("Content-Type")?.substringBefore(';')?.trim() != "audio/mp4") return false
@@ -98,7 +122,12 @@ internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
     }
 }
 
-internal class RemoteAudio(val server: AudioServer, val client: OkHttpClient, val validUntil: Long, val size: Long)
+internal class RemoteAudio(val server: AudioServer, private val http: OkHttpClient, val validUntil: Long,
+                           val size: Long, private val renew: () -> HttpUrl?) {
+    fun playbackClient(active: () -> Boolean) = server.mediaClient(http, size) {
+        if (active()) renew()?.takeIf { active() } else null
+    }
+}
 
 internal class MusicFallback(val servers: List<AudioServer>) {
     init {
@@ -112,6 +141,8 @@ internal class MusicFallback(val servers: List<AudioServer>) {
         fun eligible(error: Throwable): Boolean = when {
             error is MusicUnavailable -> error.unplayable
             error is SignInConfirmNotBotException || error is GeographicRestrictionException -> true
+            error is StreamInfo.StreamExtractException -> error.cause == null &&
+                error.message?.startsWith("Could not get any stream.") == true
             // NewPipe использует также общий класс для UNPLAYABLE. Подклассы 18+, private, premium исключены.
             error.javaClass == ContentNotAvailableException::class.java ->
                 error.message?.contains("UNPLAYABLE") == true
@@ -138,6 +169,26 @@ internal class MusicFallback(val servers: List<AudioServer>) {
     private val cooldown = java.util.concurrent.ConcurrentHashMap<AudioServer, Long>()
     @Volatile private var lastSuccess: AudioServer? = null
 
+    private fun metadata(server: AudioServer, id: String, http: OkHttpClient, limit: Long): JSONObject? {
+        val call = http.newCall(Request.Builder().url(server.api(id)).build())
+        call.timeout().deadlineNanoTime(limit)
+        return call.execute().use { r ->
+            when (r.code) {
+                401, 403, 429 -> {
+                    val wait = r.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 86400) ?: 300L
+                    cooldown[server] = System.currentTimeMillis() + wait * 1000
+                    return null
+                }
+                in 500..599 -> throw IOException()
+            }
+            if (r.code != 200 || r.header("Content-Type")?.substringBefore(';')?.trim() != "application/json")
+                return null
+            val source = r.body?.source() ?: return null
+            if (source.request(2_097_153)) return null
+            JSONObject(source.readUtf8())
+        }
+    }
+
     /** Вызов только для явно выбранной записи или текущего элемента очереди. */
     fun resolve(id: String, client: OkHttpClient? = null, skip: AudioServer? = null,
                 active: () -> Boolean = { true }): Resolved? {
@@ -154,24 +205,8 @@ internal class MusicFallback(val servers: List<AudioServer>) {
                 return call.execute()
             }
             try {
-                val api = Request.Builder().url(server.api(id)).build()
-                val json = fetch(http, api).use { r ->
-                    when (r.code) {
-                        401, 403, 429 -> {
-                            val wait = r.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 86400) ?: 300L
-                            cooldown[server] = System.currentTimeMillis() + wait * 1000
-                            return null
-                        }
-                        in 500..599 -> throw IOException()
-                    }
-                    if (r.code != 200 || r.header("Content-Type")?.substringBefore(';')?.trim() != "application/json")
-                        return null
-                    val body = r.body ?: return null
-                    val source = body.source()
-                    if (source.request(2_097_153)) return null
-                    JSONObject(source.readUtf8())
-                }
-                val url = server.audio(id, json) ?: continue
+                val json = metadata(server, id, http, limit) ?: return null
+                val (url, itag) = server.format(id, json) ?: continue
                 if (!active()) return null
                 val media = server.mediaClient(http)
                 val request = Request.Builder().url(url).header("Range", "bytes=0-4095").build()
@@ -180,7 +215,15 @@ internal class MusicFallback(val servers: List<AudioServer>) {
                     val size = probeSize(r) ?: throw IOException()
                     val now = System.currentTimeMillis()
                     val expiry = minOf(deadline(url, now), deadline(r.request.url, now))
-                    RemoteAudio(server, server.mediaClient(http, size), expiry, size)
+                    RemoteAudio(server, http, expiry, size) renew@{
+                        if ((cooldown[server] ?: 0L) > System.currentTimeMillis()) return@renew null
+                        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(6)
+                        val updated = metadata(server, id, http, until) ?: return@renew null
+                        server.format(id, updated, itag)?.first?.takeIf {
+                            val time = System.currentTimeMillis()
+                            deadline(it, time) > time
+                        }
+                    }
                 }
                 if (remote.validUntil <= System.currentTimeMillis() || !active()) return null
                 lastSuccess = server
