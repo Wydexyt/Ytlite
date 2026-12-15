@@ -10,9 +10,22 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 /** Отдельный пул соединений. Авторизация прокси используется только при установке туннеля. */
-internal class MusicRoute(address: String, login: String, password: String) {
+internal class MusicRoute(address: String, login: String, password: String, val playbackAccountId: String? = null) {
     val address: String
     val client: OkHttpClient
+
+    fun accountFor(activeId: String?): String? = playbackAccountId?.takeIf { it.isNotBlank() && it == activeId }
+
+    // У запроса плеера есть cookie. Не пересылаем их даже при редиректе YouTube на другой хост.
+    fun playerCall(request: Request): okhttp3.Call {
+        require(request.method == "POST" && request.url.toString() == PLAYER_URL)
+        require(!playbackAccountId.isNullOrBlank())
+        return client.newBuilder().followRedirects(false).retryOnConnectionFailure(false).build().newCall(request)
+    }
+
+    companion object {
+        const val PLAYER_URL = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+    }
 
     init {
         val raw = address.removePrefix("http://").removeSuffix("/")

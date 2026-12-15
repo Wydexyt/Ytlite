@@ -8,6 +8,7 @@ import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,6 +17,29 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class MusicRouteTest {
+    @Test
+    fun signedPlaybackRequiresTheSelectedAccountAndExactDestination() {
+        val guest = MusicRoute("proxy.example:8080", "", "")
+        val route = MusicRoute("proxy.example:8080", "", "", "account-a")
+        assertNull(guest.accountFor("account-a"))
+        assertNull(route.accountFor(null))
+        assertNull(route.accountFor("account-b"))
+        assertEquals("account-a", route.accountFor("account-a"))
+        val request = Request.Builder().url(MusicRoute.PLAYER_URL)
+            .post("{}".toRequestBody()).header("Cookie", "test=local").build()
+        assertEquals(request, route.playerCall(request).request())
+        assertThrows(IllegalArgumentException::class.java) { guest.playerCall(request) }
+        assertThrows(IllegalArgumentException::class.java) { route.playerCall(request.newBuilder().get().build()) }
+        for (url in listOf(
+            "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+            "https://music.youtube.com.example/youtubei/v1/player?prettyPrint=false",
+            "http://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+            "https://cdn.example/videoplayback",
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { route.playerCall(request.newBuilder().url(url).build()) }
+        }
+    }
+
     @Test
     fun usesExplicitHttpProxyWithOrWithoutScheme() {
         for (address in listOf("proxy.example:8080", "http://proxy.example:8080")) {

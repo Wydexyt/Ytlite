@@ -94,9 +94,21 @@ object Music {
     fun post(endpoint: String, body: JSONObject, query: String = "", accountId: String? = null): JSONObject =
         request(endpoint, body, query, accountId)
 
+    internal fun player(id: String, timestamp: Int?, route: MusicRoute, accountId: String): JSONObject {
+        require(id.matches(Regex("[A-Za-z0-9_-]{11}")))
+        val context = JSONObject().put("signatureTimestamp", timestamp)
+        val body = JSONObject().put("videoId", id)
+            .put("playbackContext", JSONObject().put("contentPlaybackContext", context))
+        val response = request("player", body, accountId = accountId, playerRoute = route)
+        return MusicPlayerResponse.checked(id, response)
+    }
+
     private fun request(endpoint: String, body: JSONObject, query: String = "",
-                        accountId: String? = null, region: String? = null, language: String = Lang.hl): JSONObject {
+                        accountId: String? = null, region: String? = null, language: String = Lang.hl,
+                        playerRoute: MusicRoute? = null): JSONObject {
         require(region == null || (accountId == null && region.isNotEmpty() && endpoint in setOf("search", "browse")))
+        if (playerRoute != null) require(endpoint == "player" && region == null && !accountId.isNullOrBlank() &&
+            playerRoute.playbackAccountId == accountId)
         val ver = clientVersion()
         body.put(
             "context", JSONObject().put(
@@ -122,9 +134,16 @@ object Music {
         }
         headers.forEach { (k, v) -> rb.header(k, v) }
         val proxy = if (region != null) MusicProxy.route else null
-        val call = (proxy?.client ?: Net.http).newCall(rb.build())
+        val call = if (playerRoute != null) {
+            if (playerRoute !== MusicProxy.route || headers["Authorization"].isNullOrBlank()) throw IOException()
+            playerRoute.playerCall(rb.build())
+        } else (proxy?.client ?: Net.http).newCall(rb.build())
         if (region != null) call.timeout().timeout(6, TimeUnit.SECONDS)
         call.execute().use { r ->
+            if (playerRoute != null) {
+                if (playerRoute !== MusicProxy.route || Auth.active?.id != accountId) throw IOException()
+                if (r.code == 401 || r.code == 403 || r.isRedirect) throw MusicVerificationRequired()
+            }
             if (region == null) synchronized(Auth) {
                 if (Auth.active?.id == requestAccount) Auth.merge(r.headers("Set-Cookie"))
             }

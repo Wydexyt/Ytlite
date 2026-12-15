@@ -1,5 +1,26 @@
 package by.hradovich.ytlite
 
+import org.json.JSONObject
+import java.io.IOException
+
+internal class MusicVerificationRequired : IOException()
+internal class MusicUnavailable : IOException()
+
+internal object MusicPlayerResponse {
+    fun checked(id: String, response: JSONObject): JSONObject {
+        val status = response.optJSONObject("playabilityStatus")?.optString("status")
+        val signedOut = response.optJSONObject("responseContext")
+            ?.optJSONObject("mainAppWebResponseContext")?.optBoolean("loggedOut") == true
+        if (signedOut || status == "LOGIN_REQUIRED" || status == "AGE_CHECK_REQUIRED") {
+            throw MusicVerificationRequired()
+        }
+        if (status != "OK" || response.optJSONObject("videoDetails")?.optString("videoId") != id) {
+            throw MusicUnavailable()
+        }
+        return response
+    }
+}
+
 /** Серые строки проверяются только при явном выборе. В очередь попадает проверенный ID. */
 internal object MusicPlayback {
     private val videoId = Regex("[A-Za-z0-9_-]{11}")

@@ -624,6 +624,7 @@ class MainActivity : Activity() {
 
     private fun accountChanged() {
         shownAccount = Auth.active?.id
+        PlaybackService.instance?.onMusicAccountChanged()
         setBadge(0)
         notifCheckedAt = 0
         checkNotifications()

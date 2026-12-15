@@ -3,7 +3,15 @@
     <string name="music_proxy_title">Music proxy</string>
     <string name="music_proxy_off">Proxy off</string>
     <string name="music_proxy_on">Proxy on</string>
-    <string name="music_proxy_description">Use your own HTTP CONNECT proxy for signed-out music browsing and playback. The current track may finish over its existing connection. HTTP Basic sends your proxy credentials to the proxy without encryption. Enter your password again to check and save.</string>
+    <string name="music_proxy_description">Use an HTTP CONNECT proxy for music. Re-enter your proxy password if required. HTTP Basic sends proxy credentials to the proxy without encryption.</string>
+    <string name="music_proxy_signed_in">Proxy · Account</string>
+    <string name="music_proxy_use_account">Play music through this proxy as %1$s</string>
+    <string name="music_proxy_login_needed">Sign in to YouTube in YT Lite to connect your account</string>
+    <string name="music_proxy_account_hint">YouTube will see the proxy IP and may ask you to verify your sign-in. Only use a trusted proxy. The extra catalog stays signed out. Enable this setting separately for another account.</string>
+    <string name="music_verify_message">YouTube asks you to verify your sign-in. Open this song in YouTube with the same account. Return and tap Retry after verification. The YT Lite proxy does not apply to other apps.</string>
+    <string name="music_verify_open">Open YouTube</string>
+    <string name="music_verify_guest">Playback is signed out on this proxy. In Music, tap Proxy on, enable playback with your account and save the settings.</string>
+    <string name="music_verify_retry">Retry</string>
     <string name="music_proxy_address">Proxy host:port</string>
     <string name="music_proxy_login">Proxy username (optional)</string>
     <string name="music_proxy_password">Proxy password (optional)</string>

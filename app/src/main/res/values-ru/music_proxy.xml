@@ -3,7 +3,15 @@
     <string name="music_proxy_title">Прокси для музыки</string>
     <string name="music_proxy_off">Прокси выкл.</string>
     <string name="music_proxy_on">Прокси вкл.</string>
-    <string name="music_proxy_description">Личный прокси HTTP CONNECT используется для каталога и воспроизведения музыки без входа в аккаунт. Текущий трек может доиграть на прежнем соединении. При HTTP Basic логин и пароль передаются прокси-серверу без шифрования. Для проверки и сохранения введите пароль заново.</string>
+    <string name="music_proxy_description">Прокси HTTP CONNECT для музыки. Если у прокси есть пароль, введите его заново. При HTTP Basic данные прокси передаются до него без шифрования.</string>
+    <string name="music_proxy_signed_in">Прокси · Аккаунт</string>
+    <string name="music_proxy_use_account">Слушать через прокси с аккаунтом «%1$s»</string>
+    <string name="music_proxy_login_needed">Войдите в YouTube в YT Lite, чтобы подключить аккаунт</string>
+    <string name="music_proxy_account_hint">YouTube увидит IP прокси и может запросить подтверждение входа. Используйте только доверенный прокси. Дополнительный каталог останется анонимным. Для другого аккаунта настройку нужно включить отдельно.</string>
+    <string name="music_verify_message">YouTube просит подтвердить вход. Откройте запись в YouTube с тем же аккаунтом. После проверки вернитесь и нажмите «Повторить». Прокси YT Lite не действует в других приложениях.</string>
+    <string name="music_verify_open">Открыть YouTube</string>
+    <string name="music_verify_guest">Плеер использует прокси без входа. На вкладке «Музыка» нажмите «Прокси вкл.», включите «Слушать через прокси с аккаунтом» и сохраните настройки.</string>
+    <string name="music_verify_retry">Повторить</string>
     <string name="music_proxy_address">Адрес прокси (хост:порт)</string>
     <string name="music_proxy_login">Логин прокси (необязательно)</string>
     <string name="music_proxy_password">Пароль прокси (необязательно)</string>

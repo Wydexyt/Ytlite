@@ -9,9 +9,11 @@ import android.util.AtomicFile
 import android.util.Base64
 import android.view.View
 import android.widget.EditText
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.widget.doAfterTextChanged
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -42,7 +44,7 @@ internal object MusicProxySettings {
             val saved = Endpoint(address, settings.getString("login"))
             endpoint = saved
             val password = if (settings.has("password")) decrypt(saved, settings) else ""
-            MusicRoute(saved.address, saved.login, password)
+            MusicRoute(saved.address, saved.login, password, settings.optString("playbackAccountId").ifBlank { null })
         }.getOrNull()
     }
 
@@ -68,6 +70,19 @@ internal object MusicProxySettings {
         val address = field(R.string.music_proxy_address, InputType.TYPE_TEXT_VARIATION_URI, saved?.address.orEmpty())
         val login = field(R.string.music_proxy_login, InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, saved?.login.orEmpty())
         val password = field(R.string.music_proxy_password, InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val account = Auth.active?.takeIf { Auth.loggedIn }
+        val useAccount = CheckBox(act).apply {
+            text = if (account == null) act.getString(R.string.music_proxy_login_needed)
+                else act.getString(R.string.music_proxy_use_account, account.name.ifBlank { act.getString(R.string.account) })
+            isEnabled = account != null
+            isChecked = MusicProxy.route?.accountFor(account?.id) != null
+            isSaveEnabled = false
+            fields.addView(this)
+        }
+        // Согласие на авторизацию для старого адреса нельзя переносить на другой прокси.
+        address.doAfterTextChanged { useAccount.isChecked = false }
+        login.doAfterTextChanged { useAccount.isChecked = false }
+        fields.addView(TextView(act).apply { setText(R.string.music_proxy_account_hint) })
         val status = TextView(act).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             if (saved != null && MusicProxy.route == null) setText(R.string.music_proxy_load_error)
@@ -91,6 +106,7 @@ internal object MusicProxySettings {
         fun submit(progress: Int, operation: () -> Int?) {
             dialog.setCancelable(false)
             dialog.setCanceledOnTouchOutside(false)
+            useAccount.isEnabled = false
             for (view in listOf(save, disable, cancel, address, login, password)) view.isEnabled = false
             status.setText(progress)
             worker.execute {
@@ -106,6 +122,7 @@ internal object MusicProxySettings {
                         dialog.setCanceledOnTouchOutside(true)
                         for (view in listOf(save, cancel, address, login, password)) view.isEnabled = true
                         disable.isEnabled = endpoint != null
+                        useAccount.isEnabled = account != null
                     }
                 }
             }
@@ -114,7 +131,8 @@ internal object MusicProxySettings {
         save.setOnClickListener {
             val candidate = Endpoint(address.text.toString().trim(), login.text.toString())
             val secret = password.text.toString()
-            submit(R.string.music_proxy_checking) { checkAndSave(ctx, candidate, secret) }
+            val accountId = account?.id?.takeIf { useAccount.isChecked }
+            submit(R.string.music_proxy_checking) { checkAndSave(ctx, candidate, secret, accountId) }
         }
         disable.setOnClickListener {
             submit(R.string.music_proxy_saving) {
@@ -127,13 +145,15 @@ internal object MusicProxySettings {
         }
     }
 
-    private fun checkAndSave(ctx: Context, candidate: Endpoint, password: String): Int? {
-        val route = runCatching { MusicRoute(candidate.address, candidate.login, password) }
+    private fun checkAndSave(ctx: Context, candidate: Endpoint, password: String, accountId: String?): Int? {
+        val route = runCatching { MusicRoute(candidate.address, candidate.login, password, accountId) }
             .getOrElse { return R.string.music_proxy_invalid }
         runCatching { route.check() }.getOrElse { return R.string.music_proxy_check_error }
+        if (accountId != null && (Auth.active?.id != accountId || !Auth.loggedIn)) return R.string.music_proxy_login_needed
         return runCatching {
             val saved = candidate.copy(address = route.address)
             val settings = JSONObject().put("address", saved.address).put("login", saved.login)
+            if (accountId != null) settings.put("playbackAccountId", accountId)
             if (password.isNotEmpty()) encrypt(saved, password, settings)
             write(ctx, settings)
             endpoint = saved

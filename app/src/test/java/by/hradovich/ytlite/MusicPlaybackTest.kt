@@ -2,8 +2,30 @@ package by.hradovich.ytlite
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
 
 class MusicPlaybackTest {
+    @Test
+    fun playerRequiresTheRequestedRecordingAndAnAuthenticatedSession() {
+        val response = JSONObject("""{"videoDetails":{"videoId":"track"},"playabilityStatus":{"status":"OK"}}""")
+        assertSame(response, MusicPlayerResponse.checked("track", response))
+        assertThrows(MusicUnavailable::class.java) { MusicPlayerResponse.checked("other", response) }
+        response.getJSONObject("playabilityStatus").put("status", "UNPLAYABLE")
+        assertThrows(MusicUnavailable::class.java) { MusicPlayerResponse.checked("track", response) }
+        response.getJSONObject("playabilityStatus").put("status", "LOGIN_REQUIRED")
+        assertThrows(MusicVerificationRequired::class.java) { MusicPlayerResponse.checked("track", response) }
+        response.getJSONObject("playabilityStatus").put("status", "OK")
+        response.put("responseContext", JSONObject("""{"mainAppWebResponseContext":{"loggedOut":true}}"""))
+        assertThrows(MusicVerificationRequired::class.java) { MusicPlayerResponse.checked("track", response) }
+    }
+
+    @Test
+    fun verificationStopsSearchBeforeAnyOtherTrackIsTried() {
+        assertThrows(MusicVerificationRequired::class.java) {
+            MusicPlayback.resolve(source, { error("unexpected search") }, { throw MusicVerificationRequired() })
+        }
+    }
+
     private val source = MusicItem(MusicItem.Type.SONG, "", "ロックスター - ROCKSTAR",
         "Ado • Ado's Best Adobum • 3:44", null, unavailableId = "X6xXbRSt5bs")
 

@@ -201,6 +201,7 @@ class PlaybackService : MediaSessionService() {
     private fun isVideoClient(c: MediaSession.ControllerInfo) = c.connectionHints.getBoolean(HINT_VIDEO, false)
 
     private fun openFailure(error: Throwable, fallback: String): String = when (error) {
+        is MusicUnavailable -> getString(R.string.open_youtube_unavailable)
         is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException ->
             getString(R.string.open_youtube_login_required)
         is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException ->
@@ -309,7 +310,7 @@ class PlaybackService : MediaSessionService() {
         Net.io.execute {
             val r = runCatching { Streams.get(id, music) }.onFailure { ErrorLog.log("Повтор $id", it) }.getOrNull() ?: return@execute
             main.post {
-                if (token != requests.token || player.currentMediaItem?.mediaId != id) return@post
+                if (token != requests.token || player.currentMediaItem?.mediaId != id || !r.currentAccount()) return@post
                 resolved[id] = r
                 resolvedAt[id] = android.os.SystemClock.elapsedRealtime()
                 applyQuality(r)
@@ -698,8 +699,10 @@ class PlaybackService : MediaSessionService() {
         player.currentMediaItem?.mediaId == id && !currentIsMusic && player.playbackState != Player.STATE_IDLE
 
     /** Включить элемент очереди (потоки получаем в фоне). */
-    fun play(q: QItem, skipOnFailure: Boolean = true) {
+    fun play(q: QItem, skipOnFailure: Boolean = true, onVerification: (() -> Unit)? = null) {
         if (!q.music) Queue.leaveMusic()
+        val route = if (q.music) MusicProxy.route else null
+        val accountId = route?.accountFor(Auth.active?.id)
         val token = requests.begin()
         Streams.prefetch(q.id, q.music)
         Net.io.execute {
@@ -715,7 +718,14 @@ class PlaybackService : MediaSessionService() {
             }.onFailure { ErrorLog.log("Очередь ${q.id}", it) }
             main.post {
                 if (!requests.finish(token)) return@post
+                if (q.music && (route !== MusicProxy.route || route?.accountFor(Auth.active?.id) != accountId)) return@post
                 val item = result.getOrElse {
+                    if (it is MusicVerificationRequired) {
+                        requests.cancel()
+                        if (onVerification != null) onVerification()
+                        else Toast.makeText(this, R.string.open_youtube_login_required, Toast.LENGTH_LONG).show()
+                        return@post
+                    }
                     // не открылось (например, 18+) — дальше по очереди
                     val reason = openFailure(it, q.title)
                     Toast.makeText(this, getString(R.string.open_failed, reason), Toast.LENGTH_LONG).show()
@@ -734,6 +744,16 @@ class PlaybackService : MediaSessionService() {
                 player.play()
             }
         }
+    }
+
+    fun onMusicAccountChanged() {
+        val current = player.currentMediaItem?.localConfiguration?.tag as? Resolved
+        if (current?.currentAccount() == false) {
+            player.stop()
+            player.clearMediaItems()
+            Queue.leaveMusic()
+        }
+        resolved.entries.removeIf { !it.value.currentAccount() }
     }
 
     /** Добавить в очередь; если ничего не играет — сразу включить. */

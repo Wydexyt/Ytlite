@@ -2,6 +2,9 @@ package by.hradovich.ytlite
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.LayoutInflater
@@ -47,24 +50,33 @@ object MusicNav {
         val service = PlaybackService.instance ?: return
         val token = service.requests.token
         val route = MusicProxy.route
+        val account = Auth.active?.id
         val cancelled = java.util.concurrent.atomic.AtomicBoolean()
         val loading = AlertDialog.Builder(act).setTitle(item.title).setMessage(R.string.music_check_stream)
             .setNegativeButton(R.string.cancel, null).show()
         loading.setOnDismissListener { cancelled.set(true) }
         Net.io.execute {
-            val result = runCatching {
+            var checkingId = item.unavailableId
+            val check = runCatching {
                 MusicPlayback.resolve(item, { query ->
                     if (cancelled.get()) emptyList() else Music.recordingsForPlayback(query)
                 }) { id ->
-                    !cancelled.get() && runCatching { service.checkMusicStream(id) }.getOrDefault(false)
+                    checkingId = id
+                    !cancelled.get() && runCatching { service.checkMusicStream(id) }.getOrElse {
+                        if (it is MusicVerificationRequired) throw it
+                        false
+                    }
                 }
-            }.getOrNull()
+            }
             act.runOnUiThread {
-                val current = service.requests.token == token && MusicProxy.route === route
+                val current = service.requests.token == token && MusicProxy.route === route && account == Auth.active?.id
                 val visible = loading.isShowing
                 loading.dismiss()
                 if (!current || !visible || act.isFinishing || act.isDestroyed) return@runOnUiThread
-                if (result != null) {
+                val result = check.getOrNull()
+                if (check.exceptionOrNull() is MusicVerificationRequired) {
+                    verify(act, checkingId, item.title) { retry(act, item, confirmed) }
+                } else if (result != null) {
                     if (confirmed != null) confirmed(result) else playTracks(act, listOf(result.toQueue()), 0)
                 } else {
                     AlertDialog.Builder(act).setTitle(item.title).setMessage(R.string.music_no_stream)
@@ -72,6 +84,34 @@ object MusicNav {
                         .setPositiveButton(R.string.music_versions) { _, _ -> alternatives(act, item) }
                         .show()
                 }
+            }
+        }
+    }
+
+    private fun verify(act: MainActivity, id: String, title: String, retry: () -> Unit) {
+        if (act.isFinishing || act.isDestroyed) return
+        val account = Auth.active?.id
+        val route = MusicProxy.route
+        val token = PlaybackService.instance?.requests?.token
+        val message = if (route != null && account != null && route.accountFor(account) == null)
+            R.string.music_verify_guest else R.string.music_verify_message
+        val dialog = AlertDialog.Builder(act).setTitle(title).setMessage(message)
+            .setNegativeButton(R.string.cancel, null)
+            .setNeutralButton(R.string.music_verify_open, null)
+            .setPositiveButton(R.string.music_verify_retry) { _, _ ->
+                if (account == Auth.active?.id && route === MusicProxy.route &&
+                    token == PlaybackService.instance?.requests?.token) {
+                    Streams.invalidate(id, music = true)
+                    retry()
+                }
+            }.show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val url = Uri.parse("https://music.youtube.com/watch").buildUpon().appendQueryParameter("v", id).build()
+            val intent = Intent(Intent.ACTION_VIEW, url)
+            val chooser = Intent.createChooser(intent, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                arrayOf(ComponentName(act, MainActivity::class.java)))
+            runCatching { act.startActivity(chooser) }.onFailure {
+                Toast.makeText(act, R.string.open_youtube_login_required, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -120,7 +160,7 @@ object MusicNav {
             Toast.makeText(act, R.string.try_again, Toast.LENGTH_SHORT).show()
             return null
         }
-        svc.play(q, skipOnFailure = false)
+        svc.play(q, skipOnFailure = false) { verify(act, q.id, q.title) { play(act, q) } }
         act.showMusicPlayer(q)
         return svc
     }
@@ -372,7 +412,7 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
         region.setOnClickListener { chooseRegion() }
         proxy.setOnClickListener {
             MusicProxySettings.show(act) {
-                proxyLabel()
+                PlaybackService.instance?.onMusicAccountChanged()
                 reset()
             }
         }
@@ -394,7 +434,12 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
     }
 
     private fun proxyLabel() {
-        proxy.setText(if (MusicProxy.route == null) R.string.music_proxy_off else R.string.music_proxy_on)
+        val route = MusicProxy.route
+        proxy.setText(when {
+            route == null -> R.string.music_proxy_off
+            route.accountFor(Auth.active?.id) != null -> R.string.music_proxy_signed_in
+            else -> R.string.music_proxy_on
+        })
     }
 
     private fun regionLabel() {
@@ -434,6 +479,7 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
     }
 
     fun reset() {
+        proxyLabel()
         cache.fill(null)
         if (loaded) show(selected)
     }

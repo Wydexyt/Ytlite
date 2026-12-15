@@ -44,6 +44,10 @@ class Resolved(
     val live: List<LiveManifest> = emptyList(),
 ) {
     internal var musicRoute: MusicRoute? = null
+    internal var musicAccountId: String? = null
+
+    internal fun currentAccount(): Boolean = musicAccountId == null ||
+        (musicRoute === MusicProxy.route && musicAccountId == Auth.active?.id && Auth.loggedIn)
     val portrait: Boolean get() = videos.firstOrNull()?.let { it.height > it.width } ?: false
 
     /** Media3 ставит MIME DASH и обычным записям. Только у эфира своя шкала времени. */
@@ -54,14 +58,18 @@ class Resolved(
 object Streams {
     private val pool = Executors.newCachedThreadPool()
     private class Entry(val time: Long, val future: Future<Resolved>)
-    private data class Key(val id: String, val route: MusicRoute?)
+    private data class Key(val id: String, val route: MusicRoute?, val accountId: String?)
+    private fun streamKey(id: String, music: Boolean): Key {
+        val route = if (music) MusicProxy.route else null
+        return Key(id, route, route?.accountFor(Auth.active?.id))
+    }
     private val cache = ConcurrentHashMap<Key, Entry>()
     private const val TTL = 3L * 60 * 60 * 1000 // ссылки YouTube живут ~6 часов
     private const val LIVE_TTL = 60_000L // завершившийся эфир должен заново определиться как запись
 
     /** Начать получение потоков заранее (по тапу на видео). */
     fun prefetch(id: String, music: Boolean = false) {
-        future(Key(id, if (music) MusicProxy.route else null))
+        future(streamKey(id, music))
     }
 
     /** Видео, полученные от имени аккаунта (18+): при 403 их открываем в веб-плеере. */
@@ -69,16 +77,20 @@ object Streams {
 
     /** Забыть ссылки видео — следующий запрос получит свежие (возможно, с другого сервера). */
     fun invalidate(id: String, music: Boolean = false) {
-        cache.remove(Key(id, if (music) MusicProxy.route else null))
+        cache.remove(streamKey(id, music))
     }
 
     fun get(id: String, music: Boolean = false): Resolved {
-        val key = Key(id, if (music) MusicProxy.route else null)
+        val key = streamKey(id, music)
         val f = future(key)
         return try {
-            f.get()
+            f.get().also {
+                if (!it.currentAccount() || key != streamKey(id, music)) throw java.io.IOException()
+            }
         } catch (e: ExecutionException) {
             cache.computeIfPresent(key) { _, entry -> entry.takeUnless { it.future === f } }
+            if (music && e.cause is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException)
+                throw MusicVerificationRequired()
             throw (e.cause as? Exception) ?: e
         }
     }
@@ -91,9 +103,26 @@ object Streams {
             val ttl = if (live) LIVE_TTL else TTL
             if (now - it.time < ttl) return it.future
         }
-        cache.entries.removeIf { now - it.value.time >= TTL || (it.key.route != null && it.key.route !== MusicProxy.route) }
+        val active = Auth.active?.id
+        cache.entries.removeIf { now - it.value.time >= TTL || (it.key.route != null && it.key.route !== MusicProxy.route)
+            || (it.key.accountId != null && it.key.accountId != active) }
         val f = pool.submit(Callable {
-            MusicProxy.withClient(key.route) { resolve(key.id).also { it.musicRoute = key.route } }
+            MusicProxy.withClient(key.route) {
+                val result = if (key.route != null && key.accountId != null) {
+                    val timestamp = runCatching { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(key.id) }.getOrNull()
+                    val response = Music.player(key.id, timestamp, key.route, key.accountId)
+                    // При разрешённом воспроизведении WEB_REMIX иногда отдаёт только неподдерживаемый формат.
+                    try {
+                        AccountStreams.parse(key.id, response, music = true)
+                    } catch (_: Exception) {
+                        resolve(key.id)
+                    }
+                } else resolve(key.id)
+                result.also {
+                    it.musicRoute = key.route
+                    it.musicAccountId = key.accountId
+                }
+            }
         })
         cache[key] = Entry(now, f)
         return f
@@ -269,6 +298,10 @@ object AccountStreams {
             if (!r.isSuccessful) throw IllegalStateException("YouTube ответил ${r.code}")
             JSONObject(r.body?.string().orEmpty())
         }
+        return parse(id, j, music = false)
+    }
+
+    internal fun parse(id: String, j: JSONObject, music: Boolean): Resolved {
         val ps = j.optJSONObject("playabilityStatus")
         if (ps?.optString("status") != "OK") {
             throw IllegalStateException(Lang.str(R.string.err_unavailable) + ": " + (ps?.optString("reason")?.ifEmpty { null } ?: ps?.optString("status")))
@@ -286,6 +319,7 @@ object AccountStreams {
         var firstError: Throwable? = null
         for (i in 0 until formats.length()) {
             val o = formats.optJSONObject(i) ?: continue
+            if (music && !o.optString("mimeType").startsWith("audio/")) continue
             if (o.has("url")) withUrl++
             if (o.has("signatureCipher")) withCipher++
             if (!ItagItem.isSupported(o.optInt("itag"))) unsupported++
@@ -294,7 +328,7 @@ object AccountStreams {
         }
         val stats = "adaptive=${formats.length()} url=$withUrl cipher=$withCipher unsupported=$unsupported ok=${list.size} " +
             "muxed=${sd.optJSONArray("formats")?.length() ?: 0} sabr=${sd.has("serverAbrStreamingUrl")}"
-        if (list.isEmpty()) ErrorLog.log("18+ $id: потоки не разобраны ($stats)", firstError ?: IllegalStateException(stats))
+        if (!music && list.isEmpty()) ErrorLog.log("18+ $id: потоки не разобраны ($stats)", firstError ?: IllegalStateException(stats))
         val videos = list.filter { it.o.optString("mimeType").startsWith("video/") && it.o.optInt("height") > 0 }
             .groupBy { it.o.optInt("height") }
             .values.mapNotNull { same -> same.maxWithOrNull(compareBy<F>({ it.o.optInt("fps") }, { it.o.optString("mimeType").startsWith("video/webm") })) }
@@ -305,7 +339,7 @@ object AccountStreams {
                     .thenByDescending { it.o.optString("mimeType").startsWith("audio/mp4") }
                     .thenByDescending { it.o.optInt("bitrate") }
             ).firstOrNull()
-        if (videos.isEmpty() || audio == null) {
+        if ((!music && videos.isEmpty()) || audio == null) {
             // Запасной вариант: совмещённый поток (видео+звук, обычно 360p)
             val muxed = sd.optJSONArray("formats")
             if (muxed != null) for (i in 0 until muxed.length()) {
