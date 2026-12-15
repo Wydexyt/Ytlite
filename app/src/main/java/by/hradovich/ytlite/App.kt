@@ -41,6 +41,7 @@ class App : Application(), ImageLoaderFactory {
         instance = this
         ErrorLog.init(this)
         Prefs.init(this)
+        MusicProxySettings.init(this)
         // Новая версия — начинаем журнал ошибок с чистого листа
         if (Prefs.lastVersion != BuildConfig.VERSION_NAME) {
             ErrorLog.clear()
@@ -221,7 +222,7 @@ object NpDownloader : Downloader() {
             b.removeHeader(k)
             for (v in values) b.addHeader(k, v)
         }
-        Net.http.newCall(b.build()).execute().use { r ->
+        (MusicProxy.extractorClient() ?: Net.http).newCall(b.build()).execute().use { r ->
             if (r.code == 429) throw ReCaptchaException("reCaptcha", request.url())
             return Response(
                 r.code, r.message, r.headers.toMultimap(),

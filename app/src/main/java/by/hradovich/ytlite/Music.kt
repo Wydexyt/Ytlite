@@ -20,6 +20,8 @@ class MusicItem(
     val playlistId: String? = null,
     val liked: Boolean = false, // трек уже в «Понравившейся музыке» (если YouTube Music это сообщил)
     val videoType: String = "",
+    // У серой строки videoId иногда есть. До проверки потока он не попадает в очередь и импорт.
+    val unavailableId: String = "",
 ) {
     enum class Type { SONG, ALBUM, PLAYLIST, ARTIST, MIX }
 
@@ -27,7 +29,7 @@ class MusicItem(
     val isVideo get() = videoType.isNotBlank() && videoType != "MUSIC_VIDEO_TYPE_ATV"
     val artist get() = subtitle.split(" • ").dropWhile {
         it.lowercase() in setOf("song", "track", "песня", "композиция", "трек", "video", "видео", "клип")
-    }.firstOrNull().orEmpty()
+    }.firstOrNull()?.takeUnless { SpotifyMatch.parseDuration(it) != null }.orEmpty()
     fun toQueue(cover: String? = null) = QItem(id, title, artist, thumb ?: cover, music = true)
 }
 
@@ -119,7 +121,8 @@ object Music {
             id to Auth.headers(ORIGIN)
         }
         headers.forEach { (k, v) -> rb.header(k, v) }
-        val call = Net.http.newCall(rb.build())
+        val proxy = if (region != null) MusicProxy.route else null
+        val call = (proxy?.client ?: Net.http).newCall(rb.build())
         if (region != null) call.timeout().timeout(6, TimeUnit.SECONDS)
         call.execute().use { r ->
             if (region == null) synchronized(Auth) {
@@ -186,6 +189,12 @@ object Music {
     internal fun searchGuest(q: String, region: String, songsOnly: Boolean = false,
                              language: String = if (songsOnly) "en" else Lang.hl) =
         sections(request("search", searchBody(q, songsOnly), region = region, language = language), trackLikes = false)
+
+    internal fun recordingsForPlayback(q: String): List<MusicItem> {
+        val (local, extra) = catalogs(Prefs.musicRegion,
+            { searchLocal(q, songsOnly = true) }, { searchGuest(q, it, songsOnly = true) })
+        return (local.orEmpty() + extra.orEmpty()).flatMap { it.items }
+    }
 
     fun search(q: String, versions: Boolean = false): List<MusicSection> {
         val result = runCatching {
@@ -479,23 +488,26 @@ object Music {
         val watch = find(r.optJSONObject("overlay"), "watchEndpoint")
             ?: find(cols.optJSONObject(0), "watchEndpoint")
             ?: r.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")
-        val vid = if (unavailable) "" else r.optJSONObject("playlistItemData")?.optString("videoId")?.ifEmpty { null }
+        val source = r.optJSONObject("playlistItemData")?.optString("videoId")?.ifEmpty { null }
             ?: watch?.optString("videoId")?.ifEmpty { null }
+        val vid = if (unavailable) "" else source
+        val duration = r.optJSONArray("fixedColumns")?.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text").text()
+        val subtitle = if (duration.contains(':') && !sub.endsWith(duration)) {
+            listOf(sub, duration).filter(String::isNotBlank).joinToString(" • ")
+        } else sub
         if (vid != null && (!unavailable || title.isNotBlank())) {
             val liked = !unavailable && trackLikes && find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
             if (liked) Likes.seen(vid, true)
-            val duration = r.optJSONArray("fixedColumns")?.optJSONObject(0)
-                ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")?.optJSONObject("text").text()
-            val subtitle = if (duration.contains(':') && !sub.endsWith(duration) && sub.isNotBlank()) "$sub • $duration" else sub
             return MusicItem(MusicItem.Type.SONG, vid, title, subtitle, th, liked = liked,
-                videoType = videoType(watch))
+                videoType = videoType(watch), unavailableId = if (unavailable) source.orEmpty() else "")
         }
         if (unavailable) return null
         val item = r.optJSONObject("navigationEndpoint")?.let { fromNav(it, title, sub, th) }
         if (item != null) return item
         // У некоторых скрытых записей в альбоме остаются только номер и название.
         return if (title.isNotBlank() && (r.has("playlistItemData") || r.has("index")))
-            MusicItem(MusicItem.Type.SONG, "", title, sub, th) else null
+            MusicItem(MusicItem.Type.SONG, "", title, subtitle, th) else null
     }
 
     private val playCount = Regex("""[0-9].*\s(?:plays?|views?|прослушивани[йея]|просмотр(?:а|ов)?)""", RegexOption.IGNORE_CASE)

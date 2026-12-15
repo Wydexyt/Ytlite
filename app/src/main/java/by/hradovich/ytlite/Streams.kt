@@ -43,6 +43,7 @@ class Resolved(
     val loudnessDb: Float? = null,
     val live: List<LiveManifest> = emptyList(),
 ) {
+    internal var musicRoute: MusicRoute? = null
     val portrait: Boolean get() = videos.firstOrNull()?.let { it.height > it.width } ?: false
 
     /** Media3 ставит MIME DASH и обычным записям. Только у эфира своя шкала времени. */
@@ -53,44 +54,48 @@ class Resolved(
 object Streams {
     private val pool = Executors.newCachedThreadPool()
     private class Entry(val time: Long, val future: Future<Resolved>)
-    private val cache = ConcurrentHashMap<String, Entry>()
+    private data class Key(val id: String, val route: MusicRoute?)
+    private val cache = ConcurrentHashMap<Key, Entry>()
     private const val TTL = 3L * 60 * 60 * 1000 // ссылки YouTube живут ~6 часов
     private const val LIVE_TTL = 60_000L // завершившийся эфир должен заново определиться как запись
 
     /** Начать получение потоков заранее (по тапу на видео). */
-    fun prefetch(id: String) {
-        future(id)
+    fun prefetch(id: String, music: Boolean = false) {
+        future(Key(id, if (music) MusicProxy.route else null))
     }
 
     /** Видео, полученные от имени аккаунта (18+): при 403 их открываем в веб-плеере. */
     val viaAccount: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     /** Забыть ссылки видео — следующий запрос получит свежие (возможно, с другого сервера). */
-    fun invalidate(id: String) {
-        cache.remove(id)
+    fun invalidate(id: String, music: Boolean = false) {
+        cache.remove(Key(id, if (music) MusicProxy.route else null))
     }
 
-    fun get(id: String): Resolved {
-        val f = future(id)
+    fun get(id: String, music: Boolean = false): Resolved {
+        val key = Key(id, if (music) MusicProxy.route else null)
+        val f = future(key)
         return try {
             f.get()
         } catch (e: ExecutionException) {
-            cache.computeIfPresent(id) { _, entry -> entry.takeUnless { it.future === f } }
+            cache.computeIfPresent(key) { _, entry -> entry.takeUnless { it.future === f } }
             throw (e.cause as? Exception) ?: e
         }
     }
 
     @Synchronized
-    private fun future(id: String): Future<Resolved> {
+    private fun future(key: Key): Future<Resolved> {
         val now = System.currentTimeMillis()
-        cache[id]?.let {
+        cache[key]?.let {
             val live = it.future.isDone && runCatching { it.future.get().live.isNotEmpty() }.getOrDefault(false)
             val ttl = if (live) LIVE_TTL else TTL
             if (now - it.time < ttl) return it.future
         }
-        cache.entries.removeIf { now - it.value.time >= TTL }
-        val f = pool.submit(Callable { resolve(id) })
-        cache[id] = Entry(now, f)
+        cache.entries.removeIf { now - it.value.time >= TTL || (it.key.route != null && it.key.route !== MusicProxy.route) }
+        val f = pool.submit(Callable {
+            MusicProxy.withClient(key.route) { resolve(key.id).also { it.musicRoute = key.route } }
+        })
+        cache[key] = Entry(now, f)
         return f
     }
 
@@ -111,7 +116,7 @@ object Streams {
             val age = e is AgeRestrictedContentException ||
                 e.message?.contains("age", ignoreCase = true) == true ||
                 e.cause is AgeRestrictedContentException
-            if (!age) throw e
+            if (!age || MusicProxy.extractorClient() != null) throw e
             // Видео 18+: NewPipe ходит анонимно, поэтому запрашиваем от имени аккаунта
             if (!Auth.loggedIn) throw AgeGateException(Lang.str(R.string.err_age_login))
             ErrorLog.log("18+ $id: пробую через аккаунт", e)
@@ -161,7 +166,7 @@ object Streams {
             }
             .sortedByDescending { it.height }
 
-        if (videos.isEmpty() || audio == null) {
+        if (audio == null || (videos.isEmpty() && info.videoStreams.any { it.isUrl })) {
             // Раздельных потоков нет — берём обычный (видео+звук вместе)
             val muxed = info.videoStreams.filter { it.isUrl }.maxByOrNull { it.height }
                 ?: throw IllegalStateException(Lang.str(R.string.err_no_streams))

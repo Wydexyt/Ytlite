@@ -37,8 +37,33 @@ class MusicRegionalTest {
         val item = Music.sections(json).single().items.single()
         assertEquals("Blinding Lights", item.title)
         assertFalse(item.playable)
+        assertEquals("blocked", item.unavailableId)
+        assertEquals("", item.id)
+        assertEquals("blocked", SpotifyData.decode(SpotifyData.encode(item)).unavailableId)
+        assertEquals("", SpotifyData.decode("""["SONG","","Title","Artist",""]""").unavailableId)
         assertEquals("The Weeknd", item.artist)
         assertTrue(SpotifyMatch.rank(SpotifyEntry(SpotifyKind.TRACK, item.title), listOf(item)).isEmpty())
+    }
+
+    @Test
+    fun hiddenAlbumRowRetainsDurationAndGuestIdentityButNeverBecomesAVideo() {
+        val json = shelf("""
+            "index":{"simpleText":"1"},
+            "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"simpleText":"3:44"}}}]
+        """)
+        val cols = json.getJSONObject("musicShelfRenderer").getJSONArray("contents").getJSONObject(0)
+            .getJSONObject("musicResponsiveListItemRenderer").getJSONArray("flexColumns")
+        cols.remove(1)
+        val local = Music.sections(json)
+        fun merge(guest: MusicItem) = MusicCatalog.merge(local, listOf(MusicSection("", listOf(guest), true)),
+            album = true).single().items.single()
+        val clip = MusicItem(MusicItem.Type.SONG, "clip", "Blinding Lights", "", null, videoType = "MUSIC_VIDEO_TYPE_OMV")
+        assertFalse(merge(clip).playable)
+        val gray = MusicItem(MusicItem.Type.SONG, "", "Blinding Lights", "", null, unavailableId = "hidden")
+        val item = merge(gray)
+        assertEquals("hidden", item.unavailableId)
+        assertEquals("3:44", item.subtitle)
+        assertTrue(item.artist.isEmpty())
     }
 
     @Test

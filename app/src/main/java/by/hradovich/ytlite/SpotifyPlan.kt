@@ -37,10 +37,11 @@ internal object SpotifyData {
     }
 
     fun encode(item: MusicItem): String = JSONArray().put(item.type.name).put(item.id).put(item.title)
-        .put(item.subtitle).put(item.thumb.orEmpty()).toString()
+        .put(item.subtitle).put(item.thumb.orEmpty()).put(item.videoType).put(item.unavailableId).toString()
 
     fun decode(data: String): MusicItem = JSONArray(data).run {
-        MusicItem(MusicItem.Type.valueOf(getString(0)), getString(1), getString(2), getString(3), getString(4).ifEmpty { null })
+        MusicItem(MusicItem.Type.valueOf(getString(0)), getString(1), getString(2), getString(3), getString(4).ifEmpty { null },
+            videoType = optString(5, ""), unavailableId = optString(6, ""))
     }
 }
 

@@ -230,7 +230,10 @@
     <string name="music_catalog_title">Дополнительный каталог YouTube Music</string>
     <string name="music_catalog_off">Только обычная выдача</string>
     <string name="music_versions">Найти другие версии</string>
-    <string name="music_unavailable_find">Недоступно · Найти другую версию</string>
+    <string name="music_unavailable_find">Скрыто в каталоге · Нажмите для проверки</string>
+    <string name="music_check_stream">Проверяем доступность аудио…</string>
+    <string name="music_retry_stream">Проверить воспроизведение</string>
+    <string name="music_no_stream">Не удалось получить аудио этой записи. Проверьте подключение и настройки прокси в «Музыке».</string>
     <string name="music_youtube_more">Ещё на YouTube</string>
     <string name="music_youtube_tracks">Записи на YouTube</string>
     <string name="music_retry_unmatched">Повторить поиск спорных и ненайденных</string>

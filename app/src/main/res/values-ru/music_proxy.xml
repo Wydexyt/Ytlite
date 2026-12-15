@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="music_proxy_title">Прокси для музыки</string>
+    <string name="music_proxy_off">Прокси выкл.</string>
+    <string name="music_proxy_on">Прокси вкл.</string>
+    <string name="music_proxy_description">Личный прокси HTTP CONNECT используется для каталога и воспроизведения музыки без входа в аккаунт. Текущий трек может доиграть на прежнем соединении. При HTTP Basic логин и пароль передаются прокси-серверу без шифрования. Для проверки и сохранения введите пароль заново.</string>
+    <string name="music_proxy_address">Адрес прокси (хост:порт)</string>
+    <string name="music_proxy_login">Логин прокси (необязательно)</string>
+    <string name="music_proxy_password">Пароль прокси (необязательно)</string>
+    <string name="music_proxy_check_save">Проверить и сохранить</string>
+    <string name="music_proxy_disable">Отключить</string>
+    <string name="music_proxy_checking">Проверка прокси…</string>
+    <string name="music_proxy_saving">Сохранение настроек…</string>
+    <string name="music_proxy_invalid">Проверьте адрес и учётные данные прокси.</string>
+    <string name="music_proxy_check_error">Не удалось подключиться к музыкальному сервису через прокси. Проверьте адрес и учётные данные.</string>
+    <string name="music_proxy_save_error">Не удалось сохранить настройки прокси.</string>
+    <string name="music_proxy_load_error">Не удалось загрузить сохранённый прокси. Введите его данные заново.</string>
+</resources>

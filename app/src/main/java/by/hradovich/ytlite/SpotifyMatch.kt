@@ -223,7 +223,7 @@ object SpotifyMatch {
         return detected.isNotEmpty()
     }
 
-    private fun parseDuration(value: String): Long? {
+    internal fun parseDuration(value: String): Long? {
         val groups = duration.matchEntire(value)?.groupValues ?: return null
         val hours = groups[1].toLongOrNull() ?: 0
         val minutes = groups[2].toLong()

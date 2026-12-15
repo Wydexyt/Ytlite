@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="music_proxy_title">Music proxy</string>
+    <string name="music_proxy_off">Proxy off</string>
+    <string name="music_proxy_on">Proxy on</string>
+    <string name="music_proxy_description">Use your own HTTP CONNECT proxy for signed-out music browsing and playback. The current track may finish over its existing connection. HTTP Basic sends your proxy credentials to the proxy without encryption. Enter your password again to check and save.</string>
+    <string name="music_proxy_address">Proxy host:port</string>
+    <string name="music_proxy_login">Proxy username (optional)</string>
+    <string name="music_proxy_password">Proxy password (optional)</string>
+    <string name="music_proxy_check_save">Check and save</string>
+    <string name="music_proxy_disable">Disable</string>
+    <string name="music_proxy_checking">Checking proxy…</string>
+    <string name="music_proxy_saving">Saving settings…</string>
+    <string name="music_proxy_invalid">Check the proxy address and credentials.</string>
+    <string name="music_proxy_check_error">Could not reach the music service through this proxy. Check the address and credentials.</string>
+    <string name="music_proxy_save_error">Could not save proxy settings.</string>
+    <string name="music_proxy_load_error">Could not load the saved proxy. Enter its details again.</string>
+</resources>

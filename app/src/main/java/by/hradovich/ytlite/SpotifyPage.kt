@@ -164,6 +164,14 @@ class SpotifyPage(private val act: MainActivity, parent: ViewGroup) : AppPage {
                 add(R.string.spotify_use_match to { confirmMatch(latest, item) })
             } else if (item?.playable == true) {
                 add(R.string.spotify_preview to { preview(item) })
+            } else if (item?.type == MusicItem.Type.SONG && latest.state == MatchState.MISSING) {
+                add(R.string.music_retry_stream to {
+                    MusicNav.retry(act, item) { found ->
+                        if (view.isAttachedToWindow && canEdit(latest) && current(latest) === latest) {
+                            confirmMatch(latest, found)
+                        }
+                    }
+                })
             }
             add(R.string.spotify_find_manually to { editQuery(latest, SpotifyImport.query(latest.entry)) })
             if (latest.state != MatchState.SKIPPED) add(R.string.spotify_skip to { choose(latest, null) })

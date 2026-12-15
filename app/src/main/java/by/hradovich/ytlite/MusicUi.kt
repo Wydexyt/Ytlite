@@ -33,13 +33,46 @@ object MusicNav {
         when (item.type) {
             MusicItem.Type.SONG -> {
                 // трек из списка (альбом, плейлист) — остальные в очередь; отдельный трек — «радио» по нему
-                if (!item.playable) return alternatives(act, item)
+                if (!item.playable) return retry(act, item)
                 val songs = list?.filter { it.playable }
                 if (songs != null && songs.size > 1) playTracks(act, songs.map { it.toQueue() }, songs.indexOf(item).coerceAtLeast(0))
                 else playSong(act, item.toQueue(), item.playlistId)
             }
             MusicItem.Type.MIX -> playMix(act, item.playlistId ?: item.id, null)
             else -> act.openMusicPage(item.id, item.type)
+        }
+    }
+
+    fun retry(act: MainActivity, item: MusicItem, confirmed: ((MusicItem) -> Unit)? = null) {
+        val service = PlaybackService.instance ?: return
+        val token = service.requests.token
+        val route = MusicProxy.route
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        val loading = AlertDialog.Builder(act).setTitle(item.title).setMessage(R.string.music_check_stream)
+            .setNegativeButton(R.string.cancel, null).show()
+        loading.setOnDismissListener { cancelled.set(true) }
+        Net.io.execute {
+            val result = runCatching {
+                MusicPlayback.resolve(item, { query ->
+                    if (cancelled.get()) emptyList() else Music.recordingsForPlayback(query)
+                }) { id ->
+                    !cancelled.get() && runCatching { service.checkMusicStream(id) }.getOrDefault(false)
+                }
+            }.getOrNull()
+            act.runOnUiThread {
+                val current = service.requests.token == token && MusicProxy.route === route
+                val visible = loading.isShowing
+                loading.dismiss()
+                if (!current || !visible || act.isFinishing || act.isDestroyed) return@runOnUiThread
+                if (result != null) {
+                    if (confirmed != null) confirmed(result) else playTracks(act, listOf(result.toQueue()), 0)
+                } else {
+                    AlertDialog.Builder(act).setTitle(item.title).setMessage(R.string.music_no_stream)
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton(R.string.music_versions) { _, _ -> alternatives(act, item) }
+                        .show()
+                }
+            }
         }
     }
 
@@ -87,7 +120,7 @@ object MusicNav {
             Toast.makeText(act, R.string.try_again, Toast.LENGTH_SHORT).show()
             return null
         }
-        svc.play(q)
+        svc.play(q, skipOnFailure = false)
         act.showMusicPlayer(q)
         return svc
     }
@@ -321,6 +354,7 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
     private val message: TextView = root.findViewById(R.id.mMessage)
     private val chips = listOf<TextView>(root.findViewById(R.id.mHome), root.findViewById(R.id.mLibrary))
     private val region = root.findViewById<TextView>(R.id.mRegion)
+    private val proxy = root.findViewById<TextView>(R.id.mProxy)
     private val adapter = MusicSectionsAdapter(act)
     private val cache = arrayOfNulls<List<MusicSection>>(2)
     private var selected = 0
@@ -336,6 +370,13 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
         chips.forEachIndexed { i, c -> c.setOnClickListener { select(i) } }
         root.findViewById<View>(R.id.mSpotify).setOnClickListener { act.openSpotifyImport() }
         region.setOnClickListener { chooseRegion() }
+        proxy.setOnClickListener {
+            MusicProxySettings.show(act) {
+                proxyLabel()
+                reset()
+            }
+        }
+        proxyLabel()
         regionLabel()
         mark()
         refresh.setColorSchemeColors(0xFFFF0033.toInt())
@@ -350,6 +391,10 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
     fun libraryChanged() {
         cache[1] = null
         if (loaded && selected == 1) show(1, pull = true)
+    }
+
+    private fun proxyLabel() {
+        proxy.setText(if (MusicProxy.route == null) R.string.music_proxy_off else R.string.music_proxy_on)
     }
 
     private fun regionLabel() {
@@ -560,9 +605,13 @@ class MusicPageView(
     /** В альбоме у треков нет своих обложек — подставляем обложку альбома. */
     private fun withCover(m: MusicItem): MusicItem {
         val p = page ?: return m
-        return if (m.type == MusicItem.Type.SONG && (m.thumb == null || m.subtitle.isBlank()))
-            MusicItem(m.type, m.id, m.title, m.subtitle.ifEmpty { p.subtitle.substringBefore(" · ") },
-                m.thumb ?: p.cover, m.playlistId, m.liked, m.videoType)
+        if (m.type != MusicItem.Type.SONG) return m
+        val noArtist = m.subtitle.isBlank() || SpotifyMatch.parseDuration(m.subtitle) != null
+        val subtitle = if (noArtist) listOf(p.subtitle.substringBefore(" · "), m.subtitle)
+            .filter(String::isNotBlank).joinToString(" • ") else m.subtitle
+        return if (m.thumb == null || noArtist)
+            MusicItem(m.type, m.id, m.title, subtitle,
+                m.thumb ?: p.cover, m.playlistId, m.liked, m.videoType, m.unavailableId)
         else m
     }
 

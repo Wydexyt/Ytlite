@@ -24,6 +24,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
@@ -303,9 +304,10 @@ class PlaybackService : MediaSessionService() {
         val item = player.currentMediaItem ?: return
         val previous = resolved[id]
         val token = requests.token
-        Streams.invalidate(id)
+        val music = isMusic(item)
+        Streams.invalidate(id, music)
         Net.io.execute {
-            val r = runCatching { Streams.get(id) }.onFailure { ErrorLog.log("Повтор $id", it) }.getOrNull() ?: return@execute
+            val r = runCatching { Streams.get(id, music) }.onFailure { ErrorLog.log("Повтор $id", it) }.getOrNull() ?: return@execute
             main.post {
                 if (token != requests.token || player.currentMediaItem?.mediaId != id) return@post
                 resolved[id] = r
@@ -314,7 +316,7 @@ class PlaybackService : MediaSessionService() {
                 qualityFor = null
                 val oldMime = item.localConfiguration?.mimeType
                 val manifest = r.live.firstOrNull { it.mimeType == oldMime } ?: r.live.firstOrNull()
-                val newItem = withSource(item, manifest)
+                val newItem = withSource(item, manifest, r)
                 player.setMediaItem(newItem, r.positionAfterRefresh(previous, player.currentPosition))
                 player.prepare()
                 // После ошибки ExoPlayer сохраняет playWhenReady. При долгой паузе команду play перехватил staleLinks.
@@ -385,13 +387,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun prepare(item: MediaItem): MediaItem {
         val id = item.mediaId
-        val r = Streams.get(id)
+        val r = Streams.get(id, isMusic(item))
         if (r.live.isEmpty() && Prefs.sponsorBlock && !segments.containsKey(id)) {
             Net.io.execute { segments[id] = SponsorBlock.segments(id) }
         }
         resolved[id] = r
         resolvedAt[id] = android.os.SystemClock.elapsedRealtime()
-        return withSource(item, r.live.firstOrNull()).buildUpon()
+        return withSource(item, r.live.firstOrNull(), r).buildUpon()
             .setMediaMetadata(
                 item.mediaMetadata.buildUpon()
                     .setTitle(r.title)
@@ -402,7 +404,8 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    private fun withSource(item: MediaItem, manifest: LiveManifest?): MediaItem = item.buildUpon()
+    private fun withSource(item: MediaItem, manifest: LiveManifest?, source: Resolved): MediaItem = item.buildUpon()
+        .setTag(source)
         .setUri(manifest?.url ?: "https://www.youtube.com/watch?v=${item.mediaId}")
         .setMimeType(manifest?.mimeType)
         .build()
@@ -413,24 +416,46 @@ class PlaybackService : MediaSessionService() {
         override fun getSupportedTypes() = intArrayOf(C.CONTENT_TYPE_DASH, C.CONTENT_TYPE_HLS, C.CONTENT_TYPE_OTHER)
 
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            // Ссылка привязана к выходному IP. Берём соединение, которым получали именно эту ссылку.
+            val r = mediaItem.localConfiguration?.tag as? Resolved
+                ?: resolved[mediaItem.mediaId] ?: throw IllegalStateException("not prepared")
+            val routed = if (isMusic(mediaItem)) r.musicRoute?.let { OkHttpDataSource.Factory(it.client) } else null
             when (mediaItem.localConfiguration?.mimeType) {
-                MimeTypes.APPLICATION_M3U8 -> return HlsMediaSource.Factory(liveDataSource).createMediaSource(mediaItem)
-                MimeTypes.APPLICATION_MPD -> return DashMediaSource.Factory(liveDataSource)
+                MimeTypes.APPLICATION_M3U8 -> return HlsMediaSource.Factory(routed ?: liveDataSource).createMediaSource(mediaItem)
+                MimeTypes.APPLICATION_MPD -> return DashMediaSource.Factory(routed ?: liveDataSource)
                     .setManifestParser(liveDashParser).createMediaSource(mediaItem)
             }
-            val r = resolved[mediaItem.mediaId] ?: throw IllegalStateException("not prepared")
-            val parts = (r.videos + listOfNotNull(r.audio)).map { build(it, mediaItem) }
+            val factory = streamFactory(routed)
+            if (isMusic(mediaItem) && r.audio != null) return build(r.audio, mediaItem, factory)
+            val parts = (r.videos + listOfNotNull(r.audio)).map { build(it, mediaItem, factory) }
             return if (parts.size == 1) parts[0] else MergingMediaSource(true, true, *parts.toTypedArray())
         }
     }
 
-    private fun build(src: Src, item: MediaItem): MediaSource {
+    private fun streamFactory(routed: DataSource.Factory?): DataSource.Factory =
+        routed?.let { ResolvingDataSource.Factory(it) { spec -> youtubeSpec(spec) } } ?: dataSource
+
+    /** Проверяем и CDN: ответ /player с URL ещё не означает, что прокси пропускает googlevideo. */
+    internal fun checkMusicStream(id: String): Boolean {
+        val resolved = Streams.get(id, music = true)
+        val audio = resolved.audio ?: resolved.videos.singleOrNull() ?: return false
+        val routed = resolved.musicRoute?.let { OkHttpDataSource.Factory(it.client) }
+        val source = streamFactory(routed).createDataSource()
+        return try {
+            source.open(DataSpec.Builder().setUri(audio.url).setLength(64L).build())
+            source.read(ByteArray(64), 0, 64) > 0
+        } finally {
+            source.close()
+        }
+    }
+
+    private fun build(src: Src, item: MediaItem, factory: DataSource.Factory): MediaSource {
         val mpd = src.mpd
         return if (mpd != null) {
             val manifest = DashManifestParser().parse(Uri.parse(src.url), ByteArrayInputStream(mpd.toByteArray()))
-            DashMediaSource.Factory(dataSource).createMediaSource(manifest, item)
+            DashMediaSource.Factory(factory).createMediaSource(manifest, item)
         } else {
-            ProgressiveMediaSource.Factory(dataSource).createMediaSource(item.buildUpon().setUri(src.url).build())
+            ProgressiveMediaSource.Factory(factory).createMediaSource(item.buildUpon().setUri(src.url).build())
         }
     }
 
@@ -590,13 +615,13 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             if (item != null && error is ExoPlaybackException && error.type == ExoPlaybackException.TYPE_SOURCE) {
-                val stream = resolved[item.mediaId]
+                val stream = item.localConfiguration?.tag as? Resolved ?: resolved[item.mediaId]
                 val alternatives = stream?.live.orEmpty()
                 val fallback = alternatives.getOrNull(1)
-                if (fallback != null && item.localConfiguration?.mimeType == alternatives.first().mimeType) {
+                if (stream != null && fallback != null && item.localConfiguration?.mimeType == alternatives.first().mimeType) {
                     applyQuality(stream)
                     qualityFor = null
-                    player.setMediaItem(withSource(item, fallback), C.TIME_UNSET)
+                    player.setMediaItem(withSource(item, fallback, stream), C.TIME_UNSET)
                     player.prepare()
                     return
                 }
@@ -659,7 +684,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun prefetchNext() {
-        Queue.items.firstOrNull()?.let { Streams.prefetch(it.id) }
+        Queue.items.firstOrNull()?.let { Streams.prefetch(it.id, it.music) }
     }
 
     private val queueListener: () -> Unit = { if (player.isPlaying) prefetchNext() }
@@ -673,10 +698,10 @@ class PlaybackService : MediaSessionService() {
         player.currentMediaItem?.mediaId == id && !currentIsMusic && player.playbackState != Player.STATE_IDLE
 
     /** Включить элемент очереди (потоки получаем в фоне). */
-    fun play(q: QItem) {
+    fun play(q: QItem, skipOnFailure: Boolean = true) {
         if (!q.music) Queue.leaveMusic()
         val token = requests.begin()
-        Streams.prefetch(q.id)
+        Streams.prefetch(q.id, q.music)
         Net.io.execute {
             val result = runCatching {
                 prepare(
@@ -694,7 +719,10 @@ class PlaybackService : MediaSessionService() {
                     // не открылось (например, 18+) — дальше по очереди
                     val reason = openFailure(it, q.title)
                     Toast.makeText(this, getString(R.string.open_failed, reason), Toast.LENGTH_LONG).show()
-                    playNext(fromUser = false)
+                    if (skipOnFailure) playNext(fromUser = false) else {
+                        requests.cancel()
+                        Queue.leaveMusic()
+                    }
                     return@post
                 }
                 saveResume()

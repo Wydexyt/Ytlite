@@ -56,10 +56,13 @@ object MusicCatalog {
             val item = extra[index]
             val key = item.key()
             val original = tracks[position]
-            if (original.id.isBlank() && key != null && seen.add(key)) {
+            if (original.id.isBlank() && !item.isVideo &&
+                ((key != null && seen.add(key)) ||
+                    (key == null && original.unavailableId.isBlank() && item.unavailableId.isNotBlank()))) {
                 tracks[position] = MusicItem(
                     original.type, item.id, original.title, original.subtitle.ifBlank { item.subtitle },
-                    original.thumb ?: item.thumb, original.playlistId ?: item.playlistId, original.liked, item.videoType,
+                    original.thumb ?: item.thumb, original.playlistId ?: item.playlistId, original.liked,
+                    item.videoType, item.unavailableId,
                 )
             }
         }

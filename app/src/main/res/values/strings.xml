@@ -234,7 +234,10 @@
     <string name="music_catalog_title">Additional YouTube Music catalog</string>
     <string name="music_catalog_off">Standard results only</string>
     <string name="music_versions">Find other versions</string>
-    <string name="music_unavailable_find">Unavailable · Find another version</string>
+    <string name="music_unavailable_find">Hidden in catalog · Tap to check</string>
+    <string name="music_check_stream">Checking audio availability…</string>
+    <string name="music_retry_stream">Check playback</string>
+    <string name="music_no_stream">Could not load this recording. Check your connection and proxy settings in Music.</string>
     <string name="music_youtube_more">More on YouTube</string>
     <string name="music_youtube_tracks">Recordings on YouTube</string>
     <string name="music_retry_unmatched">Retry uncertain and missing matches</string>
