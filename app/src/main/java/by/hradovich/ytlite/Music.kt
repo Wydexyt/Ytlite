@@ -265,12 +265,15 @@ object Music {
         },
     )
 
+    internal fun libraryItems(browseId: String, accountId: String? = null) =
+        sections(post("browse", JSONObject().put("browseId", browseId), accountId = accountId)).flatMap { it.items }
+
     /** Библиотека: понравившиеся треки, плейлисты, альбомы, исполнители. */
     fun library(): List<MusicSection> {
         val out = ArrayList<MusicSection>()
         fun part(browseId: String, title: String, filter: (MusicItem) -> Boolean = { true }) {
             runCatching {
-                val items = sections(post("browse", JSONObject().put("browseId", browseId))).flatMap { it.items }.filter(filter)
+                val items = libraryItems(browseId).filter(filter)
                 if (items.isNotEmpty()) out += MusicSection(title, items, list = false)
             }.onFailure { ErrorLog.log("Музыка: $browseId", it) }
         }
@@ -348,9 +351,9 @@ object Music {
     private fun nextCursor(local: String?, guest: String?, region: String, album: Boolean): MusicCursor? =
         if (local == null && guest == null) null else MusicCursor(local, guest, region, album)
 
-    fun more(cursor: MusicCursor): Pair<List<MusicItem>, MusicCursor?> {
+    fun more(cursor: MusicCursor, accountId: String? = null): Pair<List<MusicItem>, MusicCursor?> {
         val (local, guest) = catalogs(if (cursor.guest == null) "" else cursor.region,
-            { cursor.local?.let { moreItems(it, null) } },
+            { cursor.local?.let { moreItems(it, null, accountId = accountId) } },
             { moreItems(requireNotNull(cursor.guest), it) })
         val primary = local?.first.orEmpty()
         val extra = guest?.first.orEmpty()
@@ -362,12 +365,13 @@ object Music {
         return items to next.takeUnless { it == cursor }
     }
 
-    private fun moreItems(token: String, region: String?, language: String = Lang.hl): Pair<List<MusicItem>, String?> {
+    private fun moreItems(token: String, region: String?, language: String = Lang.hl,
+                          accountId: String? = null): Pair<List<MusicItem>, String?> {
         // старый формат продолжений — в параметрах ссылки, новый — в теле запроса
         val j = if (token.startsWith("ctoken:")) {
             val t = java.net.URLEncoder.encode(token.removePrefix("ctoken:"), "UTF-8")
-            request("browse", JSONObject(), "&ctoken=$t&continuation=$t&type=next", region = region, language = language)
-        } else request("browse", JSONObject().put("continuation", token), region = region, language = language)
+            request("browse", JSONObject(), "&ctoken=$t&continuation=$t&type=next", accountId = accountId, region = region, language = language)
+        } else request("browse", JSONObject().put("continuation", token), accountId = accountId, region = region, language = language)
         val items = ArrayList<MusicItem>()
         walk(j) { o -> o.optJSONObject("musicResponsiveListItemRenderer")
             ?.let { responsive(it, trackLikes = region == null) }?.let { items += it } }

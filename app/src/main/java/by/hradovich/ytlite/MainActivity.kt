@@ -462,7 +462,10 @@ class MainActivity : Activity() {
 
     fun onMusicHidden() = updateMini()
 
-    fun onMusicLibraryChanged() = musicTab.libraryChanged()
+    fun onMusicLibraryChanged() {
+        musicTab.libraryChanged()
+        PlaybackService.instance?.refreshCarLibrary()
+    }
 
     fun openSpotifyImport() = openPage(SpotifyPage(this, pagesBox))
 

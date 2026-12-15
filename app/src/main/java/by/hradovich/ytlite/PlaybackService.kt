@@ -40,7 +40,12 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.SessionError
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
@@ -77,12 +82,13 @@ internal class PlaybackRequests {
 }
 
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Lang.wrap(base))
 
     private lateinit var player: ExoPlayer
-    private lateinit var session: MediaSession
+    private lateinit var session: MediaLibrarySession
+    @Volatile private lateinit var car: CarLibrary
     private val resolved = ConcurrentHashMap<Pair<String, Boolean>, Resolved>()
     private fun source(item: MediaItem?): Resolved? = item?.let {
         it.localConfiguration?.tag as? Resolved ?: resolved[it.mediaId to isMusic(it)]
@@ -160,13 +166,21 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         // Кнопки «следующее/предыдущее» (в уведомлении, на экране блокировки и в плеере) — наша очередь
-        session = MediaSession.Builder(this, QueuePlayer(player))
-            .setCallback(callback)
+        car = CarLibrary()
+        session = MediaLibrarySession.Builder(this, QueuePlayer(player), callback)
+            .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_NONE)
             .setSessionActivity(open)
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
+
+    fun refreshCarLibrary() {
+        val previous = car
+        car = CarLibrary()
+        session.notifyChildrenChanged(CarLibrary.ROOT, car.tabs.size, null)
+        previous.tabs.forEach { session.notifyChildrenChanged(it.mediaId, Int.MAX_VALUE, null) }
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (!player.playWhenReady || player.mediaItemCount == 0) stopSelf()
@@ -210,15 +224,64 @@ class PlaybackService : MediaSessionService() {
         else -> error.message ?: fallback
     }
 
-    private val callback = object : MediaSession.Callback {
+    private val callback = object : MediaLibrarySession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+            if (controller.uid != applicationInfo.uid && !session.isAutoCompanionController(controller)) {
+                result.setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS)
+            }
+            return result.build()
+        }
+
+        override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+                                      params: LibraryParams?) =
+            Futures.immediateFuture(LibraryResult.ofItem(car.root, params))
+
+        override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+                               mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
+            val item = car.item(mediaId)
+            return Futures.immediateFuture(if (item != null && car.current()) LibraryResult.ofItem(item, null)
+                else LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+        }
+
+        override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+                                   parentId: String, page: Int, pageSize: Int, params: LibraryParams?):
+                ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val library = car
+            val result = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+            fun load() {
+                try {
+                    val items = library.children(parentId)
+                    if (library !== car || !library.current() || items == null) {
+                        result.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                    } else result.set(LibraryResult.ofItemList(items.carPage(page, pageSize), params))
+                } catch (e: Exception) {
+                    ErrorLog.log("Android Auto: библиотека", e)
+                    result.set(LibraryResult.ofError(SessionError.ERROR_IO))
+                }
+            }
+            if (parentId == CarLibrary.ROOT) load() else Net.io.execute { load() }
+            return result
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> {
             val f = SettableFuture.create<MutableList<MediaItem>>()
+            val library = car
+            val selection = if (mediaItems.any { it.mediaId.startsWith(CarLibrary.PREFIX) }) {
+                val chosen = mediaItems.singleOrNull()?.let { library.select(it.mediaId) }
+                if (chosen == null || !library.current()) {
+                    f.setException(IllegalArgumentException("Invalid music selection"))
+                    return f
+                }
+                chosen
+            } else null
+            val input = if (selection == null) mediaItems else listOf(queueItem(selection.song))
             // MediaSession может доставить команду после закрытия плеера или нового выбора.
-            val token = mediaItems.firstOrNull()?.mediaMetadata?.extras
+            val token = input.firstOrNull()?.mediaMetadata?.extras
                 ?.takeIf { it.containsKey(EXTRA_REQUEST) }?.getLong(EXTRA_REQUEST) ?: requests.begin()
             if (!requests.isPending(token)) {
                 f.cancel(false)
@@ -226,25 +289,33 @@ class PlaybackService : MediaSessionService() {
             }
             Net.io.execute {
                 try {
-                    val items = mediaItems.map { prepare(it, token) }.toMutableList()
+                    val items = input.map { prepare(it, token) }.toMutableList()
                     main.post {
-                        if (!requests.finish(token)) {
+                        if (!requests.finish(token) || f.isCancelled ||
+                            (selection != null && (library !== car || !library.current()))) {
                             f.cancel(false)
                             return@post
+                        }
+                        if (selection != null) {
+                            saveResume()
+                            selection.start()
+                            extendCarQueue(library, selection, Queue.musicSession)
                         }
                         items.firstOrNull()?.let { applyQuality(source(it)) }
                         f.set(items)
                     }
                 } catch (e: Exception) {
-                    ErrorLog.log("Открытие видео ${mediaItems.firstOrNull()?.mediaId}", e)
+                    ErrorLog.log("Открытие ${input.firstOrNull()?.mediaId}", e)
                     main.post {
-                        if (!requests.finish(token)) {
+                        if (!requests.finish(token) || f.isCancelled || (selection != null && library !== car)) {
                             f.cancel(false)
                             return@post
                         }
-                        // Не продолжать играть предыдущее видео, раз пользователь открыл другое
-                        player.stop()
-                        player.clearMediaItems()
+                        // При ошибке выбора в Android Auto не сбрасываем текущий трек и очередь.
+                        if (selection == null) {
+                            player.stop()
+                            player.clearMediaItems()
+                        }
                         // 18+ со входом откроется в веб-плеере — сообщение не нужно
                         if (!(e is AgeGateException && Auth.loggedIn)) {
                             val reason = openFailure(e, getString(R.string.err_unavailable))
@@ -371,6 +442,7 @@ class PlaybackService : MediaSessionService() {
         if (key == "boostDb" || key == "nightMode") main.post { applySound() }
         if (key == "normalize") main.post { applyVolume() }
         if (key == "musicRepeat") main.post { applyRepeat() }
+        if (key == "musicRegion" || key == "language") refreshCarLibrary()
     }
 
     private fun reapplyQuality() {
@@ -423,7 +495,7 @@ class PlaybackService : MediaSessionService() {
         return withSource(item, r.live.firstOrNull(), r).buildUpon()
             .setMediaMetadata(
                 item.mediaMetadata.buildUpon()
-                    .setTitle(if (r.remote != null) item.mediaMetadata.title else r.title)
+                    .setTitle(if (music || r.remote != null) item.mediaMetadata.title ?: r.title else r.title)
                     .setArtist(item.mediaMetadata.artist ?: r.uploader)
                     .setArtworkUri(item.mediaMetadata.artworkUri ?: r.thumb?.let { Uri.parse(it) })
                     .build()
@@ -748,6 +820,29 @@ class PlaybackService : MediaSessionService() {
     fun hasVideo(id: String): Boolean =
         player.currentMediaItem?.mediaId == id && !currentIsMusic && player.playbackState != Player.STATE_IDLE
 
+    private fun extendCarQueue(library: CarLibrary, selection: CarPlaylist.Selection, sessionId: Long) {
+        fun append(count: Int) {
+            Net.io.execute {
+                val next = runCatching { selection.list.after(count) }
+                    .onFailure { ErrorLog.log("Android Auto: продолжение плейлиста", it) }.getOrNull()
+                if (!next.isNullOrEmpty()) main.post {
+                    if (sessionId != Queue.musicSession || !library.current()) return@post
+                    Queue.extendMusic(sessionId, next)
+                    append(count + next.size)
+                }
+            }
+        }
+        append(selection.tracks.size)
+    }
+
+    private fun queueItem(q: QItem) = MediaItem.Builder().setMediaId(q.id).setMediaMetadata(
+        MediaMetadata.Builder().setTitle(q.title.ifBlank { null }).setArtist(q.channel.ifEmpty { null })
+            .setMediaType(if (q.music) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO)
+            .setArtworkUri(q.thumb?.let { Uri.parse(it) })
+            .setExtras(android.os.Bundle().apply { putBoolean(EXTRA_MUSIC, q.music) })
+            .build()
+    ).build()
+
     /** Включить элемент очереди (потоки получаем в фоне). */
     fun play(q: QItem, skipOnFailure: Boolean = true, onVerification: (() -> Unit)? = null) {
         if (!q.music) Queue.leaveMusic()
@@ -758,14 +853,7 @@ class PlaybackService : MediaSessionService() {
         Streams.prefetch(q.id, q.music)
         Net.io.execute {
             val result = runCatching {
-                prepare(
-                    MediaItem.Builder().setMediaId(q.id).setMediaMetadata(
-                        MediaMetadata.Builder().setTitle(q.title).setArtist(q.channel.ifEmpty { null })
-                            .setArtworkUri(q.thumb?.let { Uri.parse(it) })
-                            .setExtras(android.os.Bundle().apply { putBoolean(EXTRA_MUSIC, q.music) })
-                            .build()
-                    ).build(), token
-                )
+                prepare(queueItem(q), token)
             }.onFailure { ErrorLog.log("Очередь ${q.id}", it) }
             main.post {
                 if (!requests.finish(token)) return@post
@@ -802,6 +890,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun onMusicAccountChanged() {
+        refreshCarLibrary()
         val current = player.currentMediaItem?.localConfiguration?.tag as? Resolved
         if (current?.currentAccount() == false) {
             player.stop()

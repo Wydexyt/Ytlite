@@ -10,6 +10,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 internal object MusicFallbackSettings {
+    internal fun primaryAddress(saved: String?) = saved?.takeIf { it.isNotBlank() } ?: "https://yt.chocolatemoo53.com"
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("audio_servers", Context.MODE_PRIVATE)
 
     fun init(ctx: Context) {
@@ -38,7 +40,8 @@ internal object MusicFallbackSettings {
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setHint(hint)
-            setText(p.getString(key, ""))
+            val saved = p.getString(key, null)
+            setText(if (key == "primary") primaryAddress(saved) else saved.orEmpty())
             fields.addView(this)
         }
         val primary = field("primary", R.string.music_fallback_primary)
