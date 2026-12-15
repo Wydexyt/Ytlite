@@ -88,6 +88,14 @@ object Streams {
         cache.remove(streamKey(id, music))
     }
 
+    /** Повторный тап не должен возвращать уже отвергнутую ссылку или выбивать новую. */
+    internal fun discardRemote(id: String, failed: RemoteAudio) {
+        val key = streamKey(id, true)
+        val entry = cache[key] ?: return
+        val result = entry.backup ?: return
+        if (result.isDone && runCatching { result.get()?.remote }.getOrNull() === failed) cache.remove(key, entry)
+    }
+
     internal fun get(id: String, music: Boolean = false, skip: AudioServer? = null,
             active: () -> Boolean = { true }): Resolved {
         val key = streamKey(id, music)

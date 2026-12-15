@@ -96,16 +96,34 @@ class MusicFallbackTest {
     }
 
     @Test
+    fun boundedRangesSurviveRedirectAndRejectWrongOffsetLengthOrSize() {
+        var returned = "bytes 262144-524287/3150798"
+        val client = primary.mediaClient(OkHttpClient(), 3150798L).newBuilder().addInterceptor {
+            val request = it.request()
+            assertEquals("bytes=262144-524287", request.header("Range"))
+            if (request.url.host == primary.base.host)
+                response(request, 307).header("Location", "https://yt-comp5.example.org/audio").build()
+            else audio(request, returned)
+        }.build()
+        val request = Request.Builder().url(primary.base).header("Range", "bytes=262144-524287").build()
+        client.newCall(request).execute().use { assertEquals(206, it.code) }
+        for (invalid in listOf("bytes 0-262143/3150798", "bytes 262144-524286/3150798", "bytes 262144-524287/3150799")) {
+            returned = invalid
+            assertThrows(IOException::class.java) { client.newCall(request).execute().close() }
+        }
+    }
+
+    @Test
     fun verifiesByteRangeAndContainer() {
         val request = Request.Builder().url(primary.base).build()
-        assertTrue(MusicFallback.validProbe(audio(request)))
+        assertEquals(3613554L, MusicFallback.probeSize(audio(request)))
         for (range in listOf("bytes 0-4094/10000", "bytes 262144-4095/4096", "bytes 0-4095/2048")) {
-            assertFalse(MusicFallback.validProbe(audio(request, range)))
+            assertNull(MusicFallback.probeSize(audio(request, range)))
         }
-        assertFalse(MusicFallback.validProbe(audio(request).newBuilder().code(200).build()))
-        assertFalse(MusicFallback.validProbe(audio(request).newBuilder().header("Content-Type", "text/html").build()))
-        assertFalse(MusicFallback.validProbe(audio(request).newBuilder().body(ByteArray(4096).toResponseBody()).build()))
-        assertFalse(MusicFallback.validProbe(audio(request).newBuilder().body("0000ftyp".toResponseBody()).build()))
+        assertNull(MusicFallback.probeSize(audio(request).newBuilder().code(200).build()))
+        assertNull(MusicFallback.probeSize(audio(request).newBuilder().header("Content-Type", "text/html").build()))
+        assertNull(MusicFallback.probeSize(audio(request).newBuilder().body(ByteArray(4096).toResponseBody()).build()))
+        assertNull(MusicFallback.probeSize(audio(request).newBuilder().body("0000ftyp".toResponseBody()).build()))
     }
 
     @Test
@@ -133,6 +151,7 @@ class MusicFallbackTest {
         assertTrue(resolved.videos.isEmpty())
         assertNull(resolved.audio?.mpd)
         assertSame(secondary, resolved.remote?.server)
+        assertEquals(3613554L, resolved.remote?.size)
         assertEquals(32_450L, resolved.positionAfterRefresh(null, 32_450L))
         assertEquals(listOf(primary.base.host, secondary.base.host, secondary.base.host), calls)
         calls.clear()

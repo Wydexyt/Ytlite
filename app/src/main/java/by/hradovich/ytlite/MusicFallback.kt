@@ -63,7 +63,7 @@ internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
     }
 
     /** Одна политика для пробы и Media3. Проверка адреса происходит до каждого нового соединения. */
-    fun mediaClient(client: OkHttpClient): OkHttpClient = client.newBuilder()
+    fun mediaClient(client: OkHttpClient, expectedTotal: Long? = null): OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .addInterceptor { chain ->
             var request = chain.request().newBuilder()
@@ -72,7 +72,7 @@ internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
                 if (request.method != "GET" || !accepts(request.url)) throw IOException("Untrusted audio URL")
                 val response = chain.proceed(request)
                 if (!response.isRedirect) {
-                    if (response.isSuccessful && !validMedia(response, request.header("Range"))) {
+                    if (response.isSuccessful && !validMedia(response, request.header("Range"), expectedTotal)) {
                         response.close()
                         throw IOException("Invalid audio response")
                     }
@@ -85,21 +85,20 @@ internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
             throw IOException("Too many audio redirects")
         }.build()
 
-    private fun validMedia(response: Response, range: String?): Boolean {
+    private fun validMedia(response: Response, range: String?, expectedTotal: Long?): Boolean {
         if (response.header("Content-Type")?.substringBefore(';')?.trim() != "audio/mp4") return false
-        if (range == null && response.code == 200) return true
-        if (response.code != 206) return false
+        if (range == null || response.code != 206) return false
         val content = response.header("Content-Range") ?: return false
         val parts = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(content)?.groupValues ?: return false
         val start = parts[1].toLongOrNull() ?: return false
         val end = parts[2].toLongOrNull() ?: return false
         val total = parts[3].toLongOrNull() ?: return false
-        val expected = range?.removePrefix("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0L
-        return start == expected && end >= start && end < total
+        return range == "bytes=$start-$end" && end >= start && end < total &&
+            (expectedTotal == null || total == expectedTotal)
     }
 }
 
-internal class RemoteAudio(val server: AudioServer, val client: OkHttpClient, val validUntil: Long)
+internal class RemoteAudio(val server: AudioServer, val client: OkHttpClient, val validUntil: Long, val size: Long)
 
 internal class MusicFallback(val servers: List<AudioServer>) {
     init {
@@ -126,13 +125,13 @@ internal class MusicFallback(val servers: List<AudioServer>) {
         }
 
         private val range = Regex("bytes 0-4095/([0-9]+)")
-        fun validProbe(r: Response): Boolean {
-            if (r.code != 206 || r.header("Content-Type")?.substringBefore(';')?.trim() != "audio/mp4") return false
+        fun probeSize(r: Response): Long? {
+            if (r.code != 206 || r.header("Content-Type")?.substringBefore(';')?.trim() != "audio/mp4") return null
             val total = range.matchEntire(r.header("Content-Range").orEmpty())?.groupValues?.get(1)?.toLongOrNull()
-            if (total == null || total < 4096) return false
-            val source = r.body?.source() ?: return false
-            if (!source.request(4096)) return false
-            return source.readUtf8(8).endsWith("ftyp")
+            if (total == null || total < 4096) return null
+            val source = r.body?.source() ?: return null
+            if (!source.request(4096)) return null
+            return total.takeIf { source.readUtf8(8).endsWith("ftyp") }
         }
     }
 
@@ -176,16 +175,17 @@ internal class MusicFallback(val servers: List<AudioServer>) {
                 if (!active()) return null
                 val media = server.mediaClient(http)
                 val request = Request.Builder().url(url).header("Range", "bytes=0-4095").build()
-                val expiry = fetch(media, request).use { r ->
+                val remote = fetch(media, request).use { r ->
                     if (r.code == 401 || r.code == 403 || r.code == 429) return null
-                    if (!validProbe(r)) throw IOException()
+                    val size = probeSize(r) ?: throw IOException()
                     val now = System.currentTimeMillis()
-                    minOf(deadline(url, now), deadline(r.request.url, now))
+                    val expiry = minOf(deadline(url, now), deadline(r.request.url, now))
+                    RemoteAudio(server, server.mediaClient(http, size), expiry, size)
                 }
-                if (expiry <= System.currentTimeMillis() || !active()) return null
+                if (remote.validUntil <= System.currentTimeMillis() || !active()) return null
                 lastSuccess = server
                 return Resolved(emptyList(), Src(url.toString(), null), "", "", null).apply {
-                    remote = RemoteAudio(server, media, expiry)
+                    this.remote = remote
                 }
             } catch (_: IOException) {
                 cooldown[server] = System.currentTimeMillis() + 30_000

@@ -23,6 +23,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -286,6 +287,9 @@ class PlaybackService : MediaSessionService() {
     private var retriedToken: Long? = null
     private var refreshingToken: Long? = null
 
+    private fun PlaybackException.httpFailure() = generateSequence<Throwable>(this) { it.cause }
+        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+
     /**
      * Сервер видео не отвечает или ссылка протухла: один раз запрашиваем ссылки заново
      * (YouTube часто даёт другой узел) и продолжаем с того же места.
@@ -298,9 +302,7 @@ class PlaybackService : MediaSessionService() {
             code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
         if (!network || id in Streams.viaAccount || retriedToken == requests.token || requests.pending) return false
         if (source(player.currentMediaItem)?.remote != null) {
-            val status = generateSequence<Throwable>(error) { it.cause }
-                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
-                .firstOrNull()?.responseCode
+            val status = error.httpFailure()?.responseCode
             if (status == 401 || status == 403 || status == 429) return false
         }
         retriedToken = requests.token
@@ -443,7 +445,12 @@ class PlaybackService : MediaSessionService() {
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
             // Ссылка привязана к выходному IP. Берём соединение, которым получали именно эту ссылку.
             val r = source(mediaItem) ?: throw IllegalStateException("not prepared")
-            r.remote?.let { return build(requireNotNull(r.audio), mediaItem, OkHttpDataSource.Factory(it.client)) }
+            r.remote?.let { remote ->
+                val http = OkHttpDataSource.Factory(remote.client)
+                return build(requireNotNull(r.audio), mediaItem, DataSource.Factory {
+                    RemoteAudioDataSource(http.createDataSource(), remote.size)
+                })
+            }
             val routed = if (isMusic(mediaItem)) r.musicRoute?.let { OkHttpDataSource.Factory(it.client) } else null
             when (mediaItem.localConfiguration?.mimeType) {
                 MimeTypes.APPLICATION_M3U8 -> return HlsMediaSource.Factory(routed ?: liveDataSource).createMediaSource(mediaItem)
@@ -656,7 +663,17 @@ class PlaybackService : MediaSessionService() {
             }
             // в журнал — только если повтор со свежими ссылками невозможен (или уже не помог)
             if (id == null || !retryWithFreshLinks(id, error)) {
-                val safe = if (source(item)?.remote == null) error else java.io.IOException(error.errorCodeName)
+                val remote = source(item)?.remote
+                val safe = if (remote == null) error else {
+                    if (id != null) Streams.discardRemote(id, remote)
+                    // Сохраняем статус и диапазон без URL, заголовков и тела ответа.
+                    val provider = if (remote.server.piped) "Piped" else "Invidious"
+                    val http = error.httpFailure()
+                    val detail = http?.let {
+                        "HTTP ${it.responseCode} position=${it.dataSpec.position} length=${it.dataSpec.length}"
+                    } ?: error.errorCodeName
+                    java.io.IOException("$provider $detail size=${remote.size}")
+                }
                 ErrorLog.log("Воспроизведение $id (${error.errorCodeName})", safe)
             }
         }
