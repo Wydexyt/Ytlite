@@ -13,6 +13,24 @@ class QueueTest {
     }
 
     @Test
+    fun continuingPlaylistAddsHiddenTracksOnlyToTheSessionThatStartedIt() {
+        val first = item("C7YQq-nup3A")
+        val later = item("X6xXbRSt5bs")
+        Queue.startMusic(listOf(first), emptyList(), shuffle = true)
+        val session = Queue.musicSession
+        Queue.extendMusic(session, listOf(later, later))
+        Queue.setShuffle(false)
+        assertEquals(listOf(first, later, later), Queue.source)
+        assertEquals(later, Queue.poll())
+        assertEquals(later, Queue.poll())
+        assertTrue(Queue.items.isEmpty())
+        Queue.startMusic(listOf(first), emptyList(), shuffle = false)
+        Queue.extendMusic(session, listOf(later))
+        assertEquals(listOf(first), Queue.source)
+        assertTrue(Queue.items.isEmpty())
+    }
+
+    @Test
     fun leavingMusicPreservesExplicitQueueEntries() {
         val video = item("video", music = false)
         val current = item("current")

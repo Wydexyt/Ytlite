@@ -764,7 +764,10 @@ class PlaybackService : MediaSessionService() {
                     // не открылось (например, 18+) — дальше по очереди
                     val reason = openFailure(it, q.title)
                     Toast.makeText(this, getString(R.string.open_failed, reason), Toast.LENGTH_LONG).show()
-                    if (skipOnFailure) playNext(fromUser = false) else {
+                    if (skipOnFailure && q.music) {
+                        // При отказе всей подборки не запускаем её по кругу через «повторять всё».
+                        Queue.poll()?.let { next -> play(next) }
+                    } else if (skipOnFailure) playNext(fromUser = false) else {
                         requests.cancel()
                         Queue.leaveMusic()
                     }

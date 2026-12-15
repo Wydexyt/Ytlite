@@ -188,6 +188,7 @@
     <string name="music_liked">Liked music</string>
     <string name="music_top_result">Top result</string>
     <string name="music_public_recordings">Tracks from public playlists</string>
+    <string name="music_artist_tracks">All tracks</string>
     <string name="music_empty">Nothing here yet</string>
     <string name="now_playing">Now playing</string>
     <string name="previous">Previous</string>

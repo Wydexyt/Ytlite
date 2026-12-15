@@ -22,9 +22,23 @@ internal object MusicPlayerResponse {
     }
 }
 
-/** Серые строки проверяются только при явном выборе. В очередь попадает проверенный ID. */
+/** Поток проверяем при выборе или при переходе к треку, без массовых запросов для очереди. */
 internal object MusicPlayback {
-    private val videoId = Regex("[A-Za-z0-9_-]{11}")
+    val videoId = Regex("[A-Za-z0-9_-]{11}")
+
+    /** После ручной проверки подменяем только выбранную строку, сохраняя её соседей. */
+    fun selection(items: List<MusicItem>, selected: MusicItem, confirmed: MusicItem): Pair<List<QItem>, Int> {
+        var index = -1
+        val queue = buildList {
+            for (item in items) {
+                if (item === selected) {
+                    index = size
+                    add(confirmed.toQueue())
+                } else if (item.queueId != null) add(item.toQueue())
+            }
+        }
+        return if (index >= 0) queue to index else listOf(confirmed.toQueue()) to 0
+    }
 
     fun resolve(
         item: MusicItem,

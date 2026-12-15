@@ -20,17 +20,25 @@ class MusicItem(
     val playlistId: String? = null,
     val liked: Boolean = false, // трек уже в «Понравившейся музыке» (если YouTube Music это сообщил)
     val videoType: String = "",
-    // У серой строки videoId иногда есть. До проверки потока он не попадает в очередь и импорт.
+    // У серой строки бывает исходный videoId. Для очереди он пригоден, для записи в библиотеку — нет.
     val unavailableId: String = "",
+    // У повторов одной песни в пользовательском плейлисте разные playlistSetVideoId.
+    val playlistEntryId: String = "",
 ) {
     enum class Type { SONG, ALBUM, PLAYLIST, ARTIST, MIX }
 
     val playable get() = type == Type.SONG && id.isNotBlank()
+    val queueId: String? get() = when {
+        playable -> id
+        type == Type.SONG && MusicPlayback.videoId.matches(unavailableId) -> unavailableId
+        else -> null
+    }
     val isVideo get() = videoType.isNotBlank() && videoType != "MUSIC_VIDEO_TYPE_ATV"
     val artist get() = subtitle.split(" • ").dropWhile {
         it.lowercase() in setOf("song", "track", "песня", "композиция", "трек", "video", "видео", "клип")
     }.firstOrNull()?.takeUnless { SpotifyMatch.parseDuration(it) != null }.orEmpty()
-    fun toQueue(cover: String? = null) = QItem(id, title, artist, thumb ?: cover, music = true)
+    fun toQueue(cover: String? = null, defaultArtist: String = "") =
+        QItem(requireNotNull(queueId), title, artist.ifBlank { defaultArtist }, thumb ?: cover, music = true)
 }
 
 /** Токены личного и публичного каталогов нельзя передавать друг другу. */
@@ -234,16 +242,24 @@ object Music {
             listOf(it.channel, it.duration).filter(String::isNotBlank).joinToString(" • "), it.thumb) }
         .toList()
 
-    internal fun recordings(region: String) = MusicRecordings(
-        search = { searchGuest(it, region, language = "en").flatMap { s -> s.items } },
-        playlist = { id ->
+    internal fun recordings(region: String, active: (() -> Boolean)? = null) = MusicRecordings(
+        search = { if (active?.invoke() == false) emptyList()
+            else searchGuest(it, region, language = "en").flatMap { s -> s.items } },
+        playlist = playlist@{ id ->
+            if (active?.invoke() == false) return@playlist emptyList()
             val response = request("browse", JSONObject().put("browseId", id), region = region, language = "en")
             val list = find(response, "musicPlaylistShelfRenderer")
                 ?.let { shelf("musicPlaylistShelfRenderer", it, trackLikes = false) }
             val tracks = list?.items.orEmpty().toMutableList()
-            // Сборники часто длиннее 100 позиций. Ограничиваем число запросов на исполнителя.
-            list?.continuation?.let { token ->
-                runCatching { moreItems(token, region, language = "en").first }.getOrNull()?.let(tracks::addAll)
+            // Поиск и импорт ограничены двумя страницами. У исполнителя читаем и продолжения.
+            var token = list?.continuation
+            val seen = mutableSetOf<String>()
+            while (token != null && seen.add(token) && seen.size <= (if (active == null) 1 else 30)) {
+                if (active?.invoke() == false) break
+                val current = token
+                val (items, next) = runCatching { moreItems(current, region, language = "en") }.getOrNull() ?: break
+                tracks += items
+                token = next
             }
             tracks
         },
@@ -289,15 +305,15 @@ object Music {
         val album = type == MusicItem.Type.ALBUM || browseId.startsWith("MPRE") || browseId.startsWith("VLOLAK")
         val secs = MusicCatalog.merge(primary, guest, album)
         // у треков альбома нет своих обложек и исполнителя — берём из шапки
-        val tracks = secs.filter { it.list }.flatMap { it.items }.filter { it.playable }
-            .map { QItem(it.id, it.title, it.artist.ifEmpty { strap.orEmpty() }, it.thumb ?: cover, music = true) }
+        val tracks = secs.filter { it.list }.flatMap { it.items }.filter { it.queueId != null }
+            .map { it.toQueue(cover, strap.orEmpty()) }
         fun songs(list: List<MusicSection>) = list.firstOrNull { it.list && it.items.any { i -> i.type == MusicItem.Type.SONG } }
         val firstSongs = songs(secs)
         val continuation = nextCursor(songs(primary)?.continuation, songs(guest)?.continuation, region, album)
         return MusicPage(
             title, sub, cover, secs, tracks,
             channelId = sub0?.optString("channelId")?.ifEmpty { null }, subscribed = sub0?.optBoolean("subscribed") == true,
-            allTracksId = firstSongs?.moreId?.takeIf { it != browseId },
+            allTracksId = (firstSongs?.moreId ?: songs(guest)?.moreId)?.takeIf { it != browseId },
             savePlaylistId = save?.first,
             saved = save?.second == true,
             continuation = continuation,
@@ -358,19 +374,20 @@ object Music {
         return items to nextToken(j)
     }
 
-    /** Все треки списка (с догрузкой), не больше limit. */
-    fun allTracks(browseId: String, limit: Int = 1000): List<QItem> {
+    /** Официальная полка исполнителя. Сохраняем серые строки даже без ID для ручной проверки. */
+    internal fun artistSongs(browseId: String, active: () -> Boolean): List<MusicItem> {
         val p = page(browseId)
-        val out = ArrayList(p.tracks)
+        val out = p.sections.firstOrNull { it.list && it.items.any { song -> song.type == MusicItem.Type.SONG } }
+            ?.items.orEmpty().toMutableList()
         var token = p.continuation
-        var guard = 0
-        while (token != null && out.size < limit && guard++ < 30) {
-            val (items, next) = more(token)
-            if (items.isEmpty()) break
-            out += items.filter { it.playable }.map { it.toQueue(p.cover) }
+        val seen = mutableSetOf<MusicCursor>()
+        while (token != null && seen.add(token) && seen.size <= 30 && active()) {
+            val current = token
+            val (items, next) = runCatching { more(current) }.getOrNull() ?: break
+            out += items
             token = next
         }
-        return out.distinctBy { it.id }
+        return out
     }
 
     private fun nextToken(n: JSONObject): String? {
@@ -507,7 +524,8 @@ object Music {
         val watch = find(r.optJSONObject("overlay"), "watchEndpoint")
             ?: find(cols.optJSONObject(0), "watchEndpoint")
             ?: r.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")
-        val source = r.optJSONObject("playlistItemData")?.optString("videoId")?.ifEmpty { null }
+        val entry = r.optJSONObject("playlistItemData")
+        val source = entry?.optString("videoId")?.ifEmpty { null }
             ?: watch?.optString("videoId")?.ifEmpty { null }
         val vid = if (unavailable) "" else source
         val duration = r.optJSONArray("fixedColumns")?.optJSONObject(0)
@@ -519,7 +537,8 @@ object Music {
             val liked = !unavailable && trackLikes && find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
             if (liked) Likes.seen(vid, true)
             return MusicItem(MusicItem.Type.SONG, vid, title, subtitle, th, liked = liked,
-                videoType = videoType(watch), unavailableId = if (unavailable) source.orEmpty() else "")
+                videoType = videoType(watch), unavailableId = if (unavailable) source.orEmpty() else "",
+                playlistEntryId = entry?.optString("playlistSetVideoId").orEmpty())
         }
         if (unavailable) return null
         val item = r.optJSONObject("navigationEndpoint")?.let { fromNav(it, title, sub, th) }

@@ -59,6 +59,14 @@ object Queue {
         changed()
     }
 
+    /** Только добавленные строки текущей сессии, включая намеренные повторы одной записи. */
+    fun extendMusic(session: Long, tracks: List<QItem>) {
+        if (session != musicSession || source.isEmpty() || tracks.isEmpty()) return
+        source = source + tracks
+        entries += (if (shuffled) tracks.shuffled() else tracks).map { Entry(it, automaticMusic = true) }
+        changed()
+    }
+
     fun leaveMusic() {
         musicSession++
         entries.removeAll { it.automaticMusic }

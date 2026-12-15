@@ -29,7 +29,7 @@ class MusicRegionalTest {
     }
 
     @Test
-    fun greyEntryIsVisibleButNotQueuedEvenWithVideoId() {
+    fun greyEntryWithInvalidIdCannotEnterQueueOrImport() {
         val json = shelf("""
             "playlistItemData":{"videoId":"blocked"},
             "musicItemRendererDisplayPolicy":"MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
@@ -38,11 +38,52 @@ class MusicRegionalTest {
         assertEquals("Blinding Lights", item.title)
         assertFalse(item.playable)
         assertEquals("blocked", item.unavailableId)
+        assertNull(item.queueId)
         assertEquals("", item.id)
         assertEquals("blocked", SpotifyData.decode(SpotifyData.encode(item)).unavailableId)
         assertEquals("", SpotifyData.decode("""["SONG","","Title","Artist",""]""").unavailableId)
         assertEquals("The Weeknd", item.artist)
         assertTrue(SpotifyMatch.rank(SpotifyEntry(SpotifyKind.TRACK, item.title), listOf(item)).isEmpty())
+    }
+
+    @Test
+    fun hiddenRecordingCanBeQueuedWithoutMakingItWritable() {
+        val recording = "X6xXbRSt5bs"
+        val item = Music.sections(shelf("""
+            "playlistItemData":{"videoId":"$recording"}, "isPlayable":false
+        """)).single().items.single()
+        assertFalse(item.playable)
+        assertEquals("", item.id)
+        assertEquals(recording, item.toQueue("cover").id)
+        assertEquals("cover", item.toQueue("cover").thumb)
+        assertTrue(item.toQueue().music)
+        assertEquals(recording, SpotifyData.decode(SpotifyData.encode(item)).queueId)
+        assertTrue(SpotifyMatch.rank(SpotifyEntry(SpotifyKind.TRACK, item.title), listOf(item)).isEmpty())
+    }
+
+    @Test
+    fun artistIncludesHiddenSongsFromSeveralCollectionsWithVerifiedIdentity() {
+        val artist = MusicItem(MusicItem.Type.ARTIST, "UCartist", "Ado", "", null)
+        val public = listOf("All Songs", "Playlist").mapIndexed { i, name ->
+            MusicItem(MusicItem.Type.PLAYLIST, "VLPL$i", "Ado $name", "", null)
+        }
+        fun grey(id: String) = MusicItem(MusicItem.Type.SONG, "", "ROCKSTAR",
+            "Ado • Ado's Best Adobum • 3:44", null, unavailableId = id)
+        val a = grey("X6xXbRSt5bs")
+        val b = grey("anotherId01")
+        val duet = MusicItem(MusicItem.Type.SONG, "", "Duet", "Singer и Адо • Album • 3:10", null,
+            unavailableId = "anotherId02")
+        val fan = MusicItem(MusicItem.Type.SONG, "", "Cover", "Ado Fan • Album • 3:10", null,
+            unavailableId = "anotherId03")
+        val loads = mutableListOf<String>()
+        val source = MusicRecordings({ if (it == "Адо") listOf(artist) + public else public }, {
+            loads += it
+            if (it == "VLPL0") listOf(a) else listOf(a, b, duet, fan)
+        })
+        assertTrue(source.forArtistPage("other", "Адо").isEmpty())
+        assertTrue(loads.isEmpty())
+        assertEquals(listOf(a, b, duet), source.forArtistPage(artist.id, "Duo", "Адо"))
+        assertEquals(listOf("VLPL0", "VLPL1"), loads)
     }
 
     @Test

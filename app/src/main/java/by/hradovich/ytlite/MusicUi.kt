@@ -32,14 +32,19 @@ object MusicNav {
     private fun alternatives(act: MainActivity, item: MusicItem) =
         act.openMusicVersions(listOf(item.title, item.artist).joinToString(" ").trim())
 
-    fun open(act: MainActivity, item: MusicItem, list: List<MusicItem>? = null) {
+    fun open(act: MainActivity, item: MusicItem, list: List<MusicItem>? = null,
+             onPlaylist: (() -> Unit)? = null) {
         when (item.type) {
             MusicItem.Type.SONG -> {
                 // трек из списка (альбом, плейлист) — остальные в очередь; отдельный трек — «радио» по нему
-                if (!item.playable) return retry(act, item)
-                val songs = list?.filter { it.playable }
-                if (songs != null && songs.size > 1) playTracks(act, songs.map { it.toQueue() }, songs.indexOf(item).coerceAtLeast(0))
-                else playSong(act, item.toQueue(), item.playlistId)
+                fun start(song: MusicItem) {
+                    val (queue, index) = MusicPlayback.selection(list.orEmpty(), item, song)
+                    if (queue.size > 1 || onPlaylist != null || !item.playable) {
+                        playTracks(act, queue, index)
+                        onPlaylist?.invoke()
+                    } else playSong(act, song.toQueue(), song.playlistId)
+                }
+                if (item.playable) start(item) else retry(act, item, ::start)
             }
             MusicItem.Type.MIX -> playMix(act, item.playlistId ?: item.id, null)
             else -> act.openMusicPage(item.id, item.type)
@@ -126,7 +131,7 @@ object MusicNav {
         if (tracks.isEmpty()) return
         val order = if (shuffle) tracks.shuffled() else tracks.drop(start.coerceIn(0, tracks.size - 1))
         Queue.startMusic(tracks, order.drop(1), shuffle)
-        play(act, order[0])
+        play(act, order[0], skipOnFailure = order.size > 1)
     }
 
     /** Отдельный трек: сразу играет, очередь — «радио» (или микс, из которого он открыт). */
@@ -159,13 +164,13 @@ object MusicNav {
         }
     }
 
-    private fun play(act: MainActivity, q: QItem): PlaybackService? {
+    private fun play(act: MainActivity, q: QItem, skipOnFailure: Boolean = false): PlaybackService? {
         val svc = PlaybackService.instance
         if (svc == null) {
             Toast.makeText(act, R.string.try_again, Toast.LENGTH_SHORT).show()
             return null
         }
-        svc.play(q, skipOnFailure = false) { verify(act, q.id, q.title) { play(act, q) } }
+        svc.play(q, skipOnFailure) { verify(act, q.id, q.title) { play(act, q, skipOnFailure) } }
         act.showMusicPlayer(q)
         return svc
     }
@@ -194,10 +199,10 @@ object MusicNav {
     fun menu(anchor: View, item: MusicItem) {
         if (item.type != MusicItem.Type.SONG) return
         val act = anchor.context as? MainActivity ?: return
-        if (!item.playable) return alternatives(act, item)
+        if (item.queueId == null) return alternatives(act, item)
         val m = PopupMenu(anchor.context, anchor)
-        val liked = Likes.liked(item.id, item.liked)
-        m.menu.add(0, 4, 0, if (liked) R.string.unlike else R.string.like)
+        val liked = item.playable && Likes.liked(item.id, item.liked)
+        if (item.playable) m.menu.add(0, 4, 0, if (liked) R.string.unlike else R.string.like)
         m.menu.add(0, 1, 0, R.string.play_next)
         m.menu.add(0, 2, 1, R.string.add_to_queue)
         m.menu.add(0, 3, 2, R.string.share)
@@ -211,7 +216,7 @@ object MusicNav {
                     else if (it.itemId == 1) Queue.addNext(q) else Queue.addLast(q)
                     Toast.makeText(anchor.context, if (it.itemId == 1) R.string.queued_next else R.string.queued, Toast.LENGTH_SHORT).show()
                 }
-                3 -> Share.video(anchor.context, item.id, item.title)
+                3 -> Share.video(anchor.context, q.id, item.title)
                 4 -> toggleLike(act, item.id, liked)
                 5 -> alternatives(act, item)
             }
@@ -222,7 +227,10 @@ object MusicNav {
 }
 
 /** Полки YouTube Music: заголовок + карусель карточек или список треков. */
-class MusicSectionsAdapter(private val act: MainActivity) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+class MusicSectionsAdapter(
+    private val act: MainActivity,
+    private val openRow: ((MusicItem, List<MusicItem>) -> Unit)? = null,
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     companion object {
         private const val LIKES = "likes"
     }
@@ -331,7 +339,7 @@ class MusicSectionsAdapter(private val act: MainActivity) : RecyclerView.Adapter
         v.findViewById<TextView>(R.id.mrTitle).text = item.title
         v.findViewById<TextView>(R.id.mrSub).text = description(item)
         bindCover(v.findViewById(R.id.mrThumb), item, 10, 48)
-        v.setOnClickListener { MusicNav.open(act, item, section) }
+        v.setOnClickListener { openRow?.invoke(item, section) ?: MusicNav.open(act, item, section) }
         v.setOnLongClickListener { MusicNav.menu(it, item); true }
         bindLike(v, item)
     }
@@ -568,7 +576,7 @@ class MusicPageView(
     private val list: RecyclerView = view.findViewById(R.id.list)
     private val progress: ProgressBar = view.findViewById(R.id.progress)
     private val message: TextView = view.findViewById(R.id.message)
-    private val sections = MusicSectionsAdapter(act)
+    private val sections = MusicSectionsAdapter(act, ::openRow)
     private val header = Header()
     private var page: MusicPage? = null
 
@@ -608,7 +616,7 @@ class MusicPageView(
                     tracks = it.tracks
                     sections.submit(shown)
                     it.continuation?.let { t -> loadRest(t) }
-                    loadRecordings(it)
+                    if (type == MusicItem.Type.ARTIST) loadArtist(it) else loadRecordings(it)
                     if (it.sections.isEmpty()) {
                         message.setText(R.string.music_empty)
                         message.visibility = View.VISIBLE
@@ -625,22 +633,78 @@ class MusicPageView(
     private var saved = false
     private var tracks: List<QItem> = emptyList()
     @Volatile private var closed = false
+    private var playlistSession: Long? = null
+
+    private fun trackSection() = shown.indexOfFirst { it.list && it.items.any { song -> song.type == MusicItem.Type.SONG } }
+
+    private fun openRow(item: MusicItem, list: List<MusicItem>) {
+        if (query != null || shown.getOrNull(trackSection())?.items !== list) {
+            MusicNav.open(act, item, list)
+            return
+        }
+        MusicNav.open(act, item, list) {
+            playlistSession = Queue.musicSession
+            // За время ручной проверки могли прийти новые страницы.
+            val current = shown.getOrNull(trackSection())?.items.orEmpty()
+            if (current !== list) appendToQueue(list, current)
+        }
+    }
+
+    private fun appendToQueue(previous: List<MusicItem>, current: List<MusicItem>) {
+        val session = playlistSession ?: return
+        val new = current.drop(previous.size).filter { it.queueId != null }.map { it.toQueue(page?.cover) }
+        Queue.extendMusic(session, new)
+    }
+
+    private fun updateTracks(updated: List<MusicSection>) {
+        val hadTracks = tracks.isNotEmpty()
+        val previous = shown.getOrNull(trackSection())?.items.orEmpty()
+        shown = updated
+        val groups = if (type == MusicItem.Type.ARTIST) listOfNotNull(shown.getOrNull(trackSection()))
+            else shown.filter { it.list }
+        tracks = groups.flatMap { it.items }.filter { it.queueId != null }.map { it.toQueue(page?.cover) }
+        appendToQueue(previous, shown.getOrNull(trackSection())?.items.orEmpty())
+        if (hadTracks != tracks.isNotEmpty()) header.notifyItemChanged(0)
+        if (shown.isNotEmpty()) message.visibility = View.GONE
+        sections.submit(shown)
+    }
+
+    private fun loadArtist(result: MusicPage) {
+        val region = Prefs.musicRegion
+        val active = { !closed && region == Prefs.musicRegion }
+        val name = result.sections.asSequence().flatMap { it.items.asSequence() }
+            .firstOrNull { it.type == MusicItem.Type.SONG && !it.isVideo && it.artist.isNotBlank() }?.artist
+        fun append(items: List<MusicItem>) {
+            if (items.isEmpty() || !active()) return
+            act.runOnUiThread {
+                if (!active()) return@runOnUiThread
+                updateTracks(MusicCatalog.artistSections(shown, items.map(::withCover),
+                    act.getString(R.string.music_artist_tracks)))
+            }
+        }
+        result.allTracksId?.let { id ->
+            Net.io.execute {
+                if (active()) runCatching { Music.artistSongs(id, active) }.onSuccess(::append)
+                    .onFailure { ErrorLog.log("Музыка: треки исполнителя", it) }
+            }
+        }
+        if (region.isNotEmpty()) Net.io.execute {
+            if (active()) runCatching {
+                Music.recordings(region, active).forArtistPage(browseId.orEmpty(), name.orEmpty(), result.title)
+            }.onSuccess(::append).onFailure { ErrorLog.log("Музыка: записи исполнителя", it) }
+        }
+    }
 
     private fun loadRecordings(result: MusicPage) {
         val region = Prefs.musicRegion
         if (closed || region.isEmpty() || versions || youtubeOnly) return
-        if (query == null && type != MusicItem.Type.ARTIST) return
+        val term = query ?: return
         Net.io.execute {
             val extra = runCatching {
                 val songs = result.sections.asSequence().flatMap { it.items.asSequence() }
                     .filter { it.playable && !it.isVideo && it.artist.isNotBlank() }
-                val catalog = Music.recordings(region)
-                if (query != null) {
-                    if (songs.any { RecordingNames.matchesQuery(query, it) }) return@execute
-                    catalog.forQuery(query)
-                } else {
-                    catalog.forArtistPage(browseId.orEmpty(), songs.firstOrNull()?.artist ?: result.title)
-                }
+                if (songs.any { RecordingNames.matchesQuery(term, it) }) return@execute
+                Music.recordings(region).forQuery(term)
             }.getOrNull()
             if (extra.isNullOrEmpty() || closed) return@execute
             act.runOnUiThread {
@@ -651,7 +715,7 @@ class MusicPageView(
                 }
                 if (added.isEmpty()) return@runOnUiThread
                 val shelf = MusicSection(act.getString(R.string.music_public_recordings), added, list = added.size <= 8)
-                val at = if (added.size <= 8 && query != null) 0 else minOf(1, shown.size)
+                val at = if (added.size <= 8) 0 else minOf(1, shown.size)
                 shown = shown.toMutableList().apply { add(at, shelf) }
                 message.visibility = View.GONE
                 sections.submit(shown)
@@ -673,7 +737,7 @@ class MusicPageView(
             .filter(String::isNotBlank).joinToString(" • ") else m.subtitle
         return if (m.thumb == null || noArtist)
             MusicItem(m.type, m.id, m.title, subtitle,
-                m.thumb ?: p.cover, m.playlistId, m.liked, m.videoType, m.unavailableId)
+                m.thumb ?: p.cover, m.playlistId, m.liked, m.videoType, m.unavailableId, m.playlistEntryId)
         else m
     }
 
@@ -685,38 +749,27 @@ class MusicPageView(
             while (token != null && guard++ < 30 && !closed) {
                 val r = runCatching { Music.more(token!!) }.onFailure { ErrorLog.log("Музыка: продолжение", it) }.getOrNull() ?: break
                 val (items, next) = r
-                if (items.isEmpty()) break
                 token = next
                 act.runOnUiThread {
-                    val i = shown.indexOfFirst { it.list && it.items.any { m -> m.type == MusicItem.Type.SONG } }
+                    if (closed) return@runOnUiThread
+                    val i = trackSection()
                     if (i < 0) return@runOnUiThread
                     val s = shown[i]
-                    val add = items.map { withCover(it) }.filter { a -> a.id.isBlank() || s.items.none { it.id == a.id } }
-                    if (add.isEmpty()) return@runOnUiThread
-                    shown = shown.toMutableList().also { it[i] = MusicSection(s.title, s.items + add, true, s.moreId) }
-                    tracks = tracks + add.filter { it.playable }.map { it.toQueue(page?.cover) }
-                    sections.submit(shown)
+                    val merged = MusicCatalog.appendTracks(s.items, items.map(::withCover),
+                        playlist = type == MusicItem.Type.PLAYLIST && first.region.isEmpty())
+                    if (merged != s.items) updateTracks(shown.toMutableList().also {
+                        it[i] = MusicSection(s.title, merged, true, s.moreId)
+                    })
                 }
             }
         }
     }
 
-    /** «Воспроизвести всё»: у исполнителя — полный список его треков, иначе — загруженное. */
+    /** Кнопки и строки используют один список. Последующие страницы добавятся в эту же сессию. */
     private fun playAll(shuffle: Boolean) {
-        val all = page?.allTracksId
-        if (all == null) {
-            MusicNav.playTracks(act, tracks, 0, shuffle)
-            return
-        }
-        Toast.makeText(act, R.string.loading, Toast.LENGTH_SHORT).show()
-        val requests = PlaybackService.instance?.requests ?: return
-        val token = requests.begin()
-        Net.io.execute {
-            val list = runCatching { Music.allTracks(all) }.onFailure { ErrorLog.log("Все треки $all", it) }.getOrNull()
-            act.runOnUiThread {
-                if (requests.finish(token)) MusicNav.playTracks(act, list?.takeIf { it.isNotEmpty() } ?: tracks, 0, shuffle)
-            }
-        }
+        if (tracks.isEmpty()) return
+        MusicNav.playTracks(act, tracks, 0, shuffle)
+        playlistSession = Queue.musicSession
     }
 
     private inner class Header : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -764,7 +817,7 @@ class MusicPageView(
             val sub = v.findViewById<TextView>(R.id.mhSubscribe)
             val ch = p.channelId
             if (ch != null && type == MusicItem.Type.ARTIST) sub.bindSubscribe(ch, p.subscribed) else sub.visibility = View.GONE
-            v.findViewById<View>(R.id.mhButtons).visibility = if (p.tracks.isEmpty() && p.allTracksId == null) View.GONE else View.VISIBLE
+            v.findViewById<View>(R.id.mhButtons).visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
             v.findViewById<View>(R.id.mhPlay).setOnClickListener { playAll(false) }
             v.findViewById<View>(R.id.mhShuffle).setOnClickListener { playAll(true) }
         }

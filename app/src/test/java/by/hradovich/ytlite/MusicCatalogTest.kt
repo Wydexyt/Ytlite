@@ -7,6 +7,35 @@ import org.junit.Test
 
 class MusicCatalogTest {
     @Test
+    fun playlistRepeatsAreDistinctButContinuationOverlapIsNot() {
+        fun row(entry: String) = MusicItem(MusicItem.Type.SONG, "", "ROCKSTAR", "Ado", null,
+            unavailableId = "X6xXbRSt5bs", playlistEntryId = entry)
+        val songs = MusicCatalog.appendTracks(listOf(row("one")), listOf(row("one"), row("two")), playlist = true)
+        assertEquals(listOf("one", "two"), songs.map { it.playlistEntryId })
+        val playable = song("X6xXbRSt5bs", "ROCKSTAR")
+        val merged = MusicCatalog.merge(listOf(section("Top", songs.first())), listOf(section("Top", playable)))
+        assertSame(playable, merged.single().items.single())
+    }
+
+    @Test
+    fun artistUsesOneListForOfficialAndSupplementalTracksIncludingGreyOnes() {
+        val first = song("C7YQq-nup3A")
+        val grey = MusicItem(MusicItem.Type.SONG, "", "ROCKSTAR", "Ado", null, unavailableId = "X6xXbRSt5bs")
+        val albums = MusicSection("Albums", listOf(item(MusicItem.Type.ALBUM, "album")), false)
+        val initial = listOf(section("Top", first), albums)
+        val result = MusicCatalog.artistSections(initial, listOf(first, grey, grey, song("other", "ROCKSTAR")), "All")
+        assertEquals(listOf("All", "Albums"), result.map { it.title })
+        assertSame(albums, result[1])
+        assertTrue(result.first().list)
+        assertEquals(listOf("C7YQq-nup3A", "X6xXbRSt5bs", "other"), result.first().items.map { it.toQueue().id })
+        val available = song(grey.unavailableId, grey.title)
+        val updated = MusicCatalog.appendTracks(result.first().items, listOf(available))
+        assertEquals(3, updated.size)
+        assertSame(available, updated[1])
+        assertSame(grey, MusicCatalog.artistSections(listOf(albums), listOf(grey), "All").first().items.single())
+    }
+
+    @Test
     fun preservesAccountResultsAndAddsOnlyNewGuestIdentitiesAcrossShelves() {
         val liked = song("one", liked = true)
         val top = section("Лучший результат", liked)

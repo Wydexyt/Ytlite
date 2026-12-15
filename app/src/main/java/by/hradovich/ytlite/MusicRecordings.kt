@@ -58,33 +58,44 @@ internal class MusicRecordings(
     // Кэш живёт только на протяжении одного поиска или прохода по файлу.
     private val cache = LinkedHashMap<String, List<MusicItem>>()
 
-    fun byArtist(artist: String, results: List<MusicItem>? = null): List<MusicItem> {
+    fun byArtist(artist: String, results: List<MusicItem>? = null, pageTitle: String? = null): List<MusicItem> {
         val name = RecordingNames.normalize(artist)
         if (name.isBlank()) return emptyList()
-        cache[name]?.let { return it }
+        val full = pageTitle != null
+        if (!full) cache[name]?.let { return it }
         val candidates = results ?: search(artist)
-        val titles = listOf("$name all songs", "all $name songs", "$name discography", "$name все песни",
-            "$name playlist", name)
+        val names = setOf(name, RecordingNames.normalize(pageTitle.orEmpty())).filter { it.isNotBlank() }
+        val titles = names.flatMap { listOf("$it all songs", "all $it songs", "$it discography", "$it все песни",
+            "$it playlist", it) }
+        val separator = Regex("""\s*(?:,|&|×|\s+(?:feat\.?|ft\.?|и|and)\s+)\s*""", RegexOption.IGNORE_CASE)
+        fun credited(value: String) = RecordingNames.normalize(value) in names ||
+            (full && value.split(separator).any { RecordingNames.normalize(it) in names })
         val sources = candidates.filter { it.type == MusicItem.Type.PLAYLIST && it.id.startsWith("VLPL") }
-        val source = titles.firstNotNullOfOrNull { title ->
+        val selected = titles.mapNotNull { title ->
             sources.firstOrNull { RecordingNames.normalize(it.title) == title }
-        }
-        val tracks = source?.let { playlist(it.id) }.orEmpty().filter {
+        }.distinctBy { it.id }.take(if (full) 3 else 1)
+        val tracks = selected.flatMap { source ->
+            if (full) runCatching { playlist(source.id) }.getOrDefault(emptyList()) else playlist(source.id)
+        }.filter {
             // У серых клипов тоже бывает ID, но нет ни типа аудиозаписи, ни колонки альбома.
-            it.type == MusicItem.Type.SONG && RecordingNames.normalize(it.artist) == name &&
+            it.type == MusicItem.Type.SONG && credited(it.artist) &&
                 (it.videoType == "MUSIC_VIDEO_TYPE_ATV" ||
-                    (!it.playable && it.subtitle.split(" • ").size >= 3))
-        }.sortedByDescending { it.playable }
+                    (!it.playable && !it.isVideo && it.subtitle.split(" • ").size >= 3))
+        }
+        if (full) return MusicCatalog.appendTracks(emptyList(), tracks)
         if (cache.size >= 16) cache.remove(cache.keys.first())
-        cache[name] = tracks
-        return tracks
+        return tracks.sortedByDescending { it.playable }.also { cache[name] = it }
     }
 
-    fun forArtistPage(id: String, name: String): List<MusicItem> {
-        if (name.isBlank()) return emptyList()
-        val results = search(name)
-        if (results.none { it.type == MusicItem.Type.ARTIST && it.id == id }) return emptyList()
-        return byArtist(name, results)
+    fun forArtistPage(id: String, name: String, alias: String = ""): List<MusicItem> {
+        for (query in listOf(name, alias).filter { it.isNotBlank() }.distinctBy(RecordingNames::normalize)) {
+            val results = search(query)
+            val artist = results.firstOrNull { it.type == MusicItem.Type.ARTIST && it.id == id } ?: continue
+            val tracks = byArtist(artist.title, results, pageTitle = alias)
+            if (tracks.isNotEmpty()) return tracks
+            return byArtist(artist.title, search("${artist.title} all songs"), pageTitle = alias)
+        }
+        return emptyList()
     }
 
     fun forQuery(query: String): List<MusicItem> {
