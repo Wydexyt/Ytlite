@@ -51,7 +51,7 @@ import kotlin.random.Random
 
 /** Выбор пользователя имеет приоритет над ответами старых запросов и концом предыдущего трека. Главный поток. */
 internal class PlaybackRequests {
-    var token = 0L
+    @Volatile var token = 0L
         private set
     var pending = false
         private set
@@ -82,10 +82,10 @@ class PlaybackService : MediaSessionService() {
 
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
-    private val resolved = ConcurrentHashMap<String, Resolved>()
-
-    /** Когда получены ссылки (elapsedRealtime): YouTube отзывает их примерно через 6 часов. */
-    private val resolvedAt = ConcurrentHashMap<String, Long>()
+    private val resolved = ConcurrentHashMap<Pair<String, Boolean>, Resolved>()
+    private fun source(item: MediaItem?): Resolved? = item?.let {
+        it.localConfiguration?.tag as? Resolved ?: resolved[it.mediaId to isMusic(it)]
+    }
     private val main = Handler(Looper.getMainLooper())
     private val rn = AtomicInteger()
 
@@ -225,13 +225,13 @@ class PlaybackService : MediaSessionService() {
             }
             Net.io.execute {
                 try {
-                    val items = mediaItems.map { prepare(it) }.toMutableList()
+                    val items = mediaItems.map { prepare(it, token) }.toMutableList()
                     main.post {
                         if (!requests.finish(token)) {
                             f.cancel(false)
                             return@post
                         }
-                        items.firstOrNull()?.let { applyQuality(resolved[it.mediaId]) }
+                        items.firstOrNull()?.let { applyQuality(source(it)) }
                         f.set(items)
                     }
                 } catch (e: Exception) {
@@ -283,7 +283,8 @@ class PlaybackService : MediaSessionService() {
 
     // ---------- повтор при сетевой ошибке ----------
 
-    private val retried = HashSet<String>()
+    private var retriedToken: Long? = null
+    private var refreshingToken: Long? = null
 
     /**
      * Сервер видео не отвечает или ссылка протухла: один раз запрашиваем ссылки заново
@@ -295,7 +296,14 @@ class PlaybackService : MediaSessionService() {
         val network = code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
-        if (!network || id in Streams.viaAccount || !retried.add(id)) return false
+        if (!network || id in Streams.viaAccount || retriedToken == requests.token || requests.pending) return false
+        if (source(player.currentMediaItem)?.remote != null) {
+            val status = generateSequence<Throwable>(error) { it.cause }
+                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                .firstOrNull()?.responseCode
+            if (status == 401 || status == 403 || status == 429) return false
+        }
+        retriedToken = requests.token
         refreshLinks(id)
         return true
     }
@@ -303,16 +311,31 @@ class PlaybackService : MediaSessionService() {
     /** Получить свежие ссылки и продолжить с той же позиции. */
     private fun refreshLinks(id: String, resume: Boolean = false) {
         val item = player.currentMediaItem ?: return
-        val previous = resolved[id]
+        val previous = source(item)
         val token = requests.token
         val music = isMusic(item)
-        Streams.invalidate(id, music)
         Net.io.execute {
-            val r = runCatching { Streams.get(id, music) }.onFailure { ErrorLog.log("Повтор $id", it) }.getOrNull() ?: return@execute
+            val active = { token == requests.token && previous?.currentAccount() != false }
+            val result = runCatching {
+                if (!active()) return@runCatching null
+                val backup = if (!resume && music && previous != null)
+                    Streams.afterCdnFailure(id, previous, active) else null
+                backup ?: run {
+                    if (!active()) return@runCatching null
+                    Streams.invalidate(id, music)
+                    val skip = previous?.remote?.takeIf {
+                        !resume && it.validUntil > System.currentTimeMillis() &&
+                            MusicFallback.current.servers.size > 1
+                    }?.server
+                    Streams.get(id, music, skip, active)
+                }
+            }.onFailure { ErrorLog.log("Повтор $id", it) }
             main.post {
+                if (refreshingToken == token) refreshingToken = null
+                val r = result.getOrNull() ?: return@post
                 if (token != requests.token || player.currentMediaItem?.mediaId != id || !r.currentAccount()) return@post
-                resolved[id] = r
-                resolvedAt[id] = android.os.SystemClock.elapsedRealtime()
+                resolved[id to music] = r
+                r.resolvedAt = android.os.SystemClock.elapsedRealtime()
                 applyQuality(r)
                 qualityFor = null
                 val oldMime = item.localConfiguration?.mimeType
@@ -350,7 +373,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun reapplyQuality() {
         val id = player.currentMediaItem?.mediaId ?: return
-        applyQuality(resolved[id])
+        applyQuality(source(player.currentMediaItem))
         qualityFor = null
         if (selectQuality()) qualityFor = id
     }
@@ -386,18 +409,19 @@ class PlaybackService : MediaSessionService() {
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
-    private fun prepare(item: MediaItem): MediaItem {
+    private fun prepare(item: MediaItem, token: Long): MediaItem {
         val id = item.mediaId
-        val r = Streams.get(id, isMusic(item))
+        val music = isMusic(item)
+        val r = Streams.get(id, music) { requests.token == token }
         if (r.live.isEmpty() && Prefs.sponsorBlock && !segments.containsKey(id)) {
             Net.io.execute { segments[id] = SponsorBlock.segments(id) }
         }
-        resolved[id] = r
-        resolvedAt[id] = android.os.SystemClock.elapsedRealtime()
+        resolved[id to music] = r
+        r.resolvedAt = android.os.SystemClock.elapsedRealtime()
         return withSource(item, r.live.firstOrNull(), r).buildUpon()
             .setMediaMetadata(
                 item.mediaMetadata.buildUpon()
-                    .setTitle(r.title)
+                    .setTitle(if (r.remote != null) item.mediaMetadata.title else r.title)
                     .setArtist(item.mediaMetadata.artist ?: r.uploader)
                     .setArtworkUri(item.mediaMetadata.artworkUri ?: r.thumb?.let { Uri.parse(it) })
                     .build()
@@ -418,8 +442,8 @@ class PlaybackService : MediaSessionService() {
 
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
             // Ссылка привязана к выходному IP. Берём соединение, которым получали именно эту ссылку.
-            val r = mediaItem.localConfiguration?.tag as? Resolved
-                ?: resolved[mediaItem.mediaId] ?: throw IllegalStateException("not prepared")
+            val r = source(mediaItem) ?: throw IllegalStateException("not prepared")
+            r.remote?.let { return build(requireNotNull(r.audio), mediaItem, OkHttpDataSource.Factory(it.client)) }
             val routed = if (isMusic(mediaItem)) r.musicRoute?.let { OkHttpDataSource.Factory(it.client) } else null
             when (mediaItem.localConfiguration?.mimeType) {
                 MimeTypes.APPLICATION_M3U8 -> return HlsMediaSource.Factory(routed ?: liveDataSource).createMediaSource(mediaItem)
@@ -437,14 +461,17 @@ class PlaybackService : MediaSessionService() {
         routed?.let { ResolvingDataSource.Factory(it) { spec -> youtubeSpec(spec) } } ?: dataSource
 
     /** Проверяем и CDN: ответ /player с URL ещё не означает, что прокси пропускает googlevideo. */
-    internal fun checkMusicStream(id: String): Boolean {
-        val resolved = Streams.get(id, music = true)
+    internal fun checkMusicStream(id: String, active: () -> Boolean): Boolean {
+        val resolved = Streams.get(id, music = true, active = active)
+        if (resolved.remote != null) return true // уже получен и проверен диапазон MP4
         val audio = resolved.audio ?: resolved.videos.singleOrNull() ?: return false
         val routed = resolved.musicRoute?.let { OkHttpDataSource.Factory(it.client) }
         val source = streamFactory(routed).createDataSource()
         return try {
             source.open(DataSpec.Builder().setUri(audio.url).setLength(64L).build())
-            source.read(ByteArray(64), 0, 64) > 0
+            source.read(ByteArray(64), 0, 64) > 0 || Streams.afterCdnFailure(id, resolved, active) != null
+        } catch (_: java.io.IOException) {
+            Streams.afterCdnFailure(id, resolved, active) != null
         } finally {
             source.close()
         }
@@ -508,7 +535,7 @@ class PlaybackService : MediaSessionService() {
         skipMessages.clear()
         if (!Prefs.sponsorBlock) return
         val id = player.currentMediaItem?.mediaId ?: return
-        if (player.isCurrentMediaItemLive || resolved[id]?.live?.isNotEmpty() == true) return
+        if (player.isCurrentMediaItemLive || source(player.currentMediaItem)?.live?.isNotEmpty() == true) return
         val segs = segments[id]
         if (segs == null) {
             // сегменты ещё грузятся — попробуем чуть позже
@@ -531,7 +558,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun saveResume() {
         val id = player.currentMediaItem?.mediaId ?: return
-        if (currentIsMusic || player.isCurrentMediaItemLive || resolved[id]?.live?.isNotEmpty() == true) return
+        if (currentIsMusic || player.isCurrentMediaItemLive || source(player.currentMediaItem)?.live?.isNotEmpty() == true) return
         Prefs.saveResume(id, player.currentPosition, player.duration)
     }
 
@@ -545,7 +572,7 @@ class PlaybackService : MediaSessionService() {
 
     /** Примерный битрейт видео, которое грузилось бы сейчас (для оценки сэкономленного трафика). */
     private fun videoBitrate(): Long {
-        val r = player.currentMediaItem?.mediaId?.let { resolved[it] }
+        val r = source(player.currentMediaItem)
         val q = (if (onWifi()) Prefs.qualityWifi else Prefs.qualityMobile).takeIf { it > 0 } ?: Int.MAX_VALUE
         val h = r?.videos?.map { minOf(it.width, it.height) }?.filter { it <= q }?.maxOrNull() ?: 720
         return when {
@@ -616,7 +643,7 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             if (item != null && error is ExoPlaybackException && error.type == ExoPlaybackException.TYPE_SOURCE) {
-                val stream = item.localConfiguration?.tag as? Resolved ?: resolved[item.mediaId]
+                val stream = source(item)
                 val alternatives = stream?.live.orEmpty()
                 val fallback = alternatives.getOrNull(1)
                 if (stream != null && fallback != null && item.localConfiguration?.mimeType == alternatives.first().mimeType) {
@@ -628,13 +655,16 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             // в журнал — только если повтор со свежими ссылками невозможен (или уже не помог)
-            if (id == null || !retryWithFreshLinks(id, error)) ErrorLog.log("Воспроизведение $id (${error.errorCodeName})", error)
+            if (id == null || !retryWithFreshLinks(id, error)) {
+                val safe = if (source(item)?.remote == null) error else java.io.IOException(error.errorCodeName)
+                ErrorLog.log("Воспроизведение $id (${error.errorCodeName})", safe)
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 startSeg()
-                player.currentMediaItem?.mediaId?.let { retried.remove(it) } // заиграло — повтор снова доступен
+                if (!currentIsMusic || MusicFallback.current.servers.isEmpty()) retriedToken = null
             } else closeSeg()
             if (!isPlaying && player.playbackState != Player.STATE_BUFFERING) saveResume()
             if (!Auth.loggedIn) return
@@ -677,9 +707,12 @@ class PlaybackService : MediaSessionService() {
     private fun staleLinks(): Boolean {
         val id = player.currentMediaItem?.mediaId ?: return false
         if (id in Streams.viaAccount) return false
-        val at = resolvedAt[id] ?: return false
-        if (android.os.SystemClock.elapsedRealtime() - at < 2 * 3600_000L) return false
-        resolvedAt[id] = android.os.SystemClock.elapsedRealtime() // не запускать дважды
+        val current = source(player.currentMediaItem) ?: return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        val expired = current.remote?.let { System.currentTimeMillis() >= it.validUntil } == true
+        if (!expired && now - current.resolvedAt < 2 * 3600_000L) return false
+        if (refreshingToken == requests.token) return true
+        refreshingToken = requests.token
         refreshLinks(id, resume = true)
         return true
     }
@@ -702,6 +735,7 @@ class PlaybackService : MediaSessionService() {
     fun play(q: QItem, skipOnFailure: Boolean = true, onVerification: (() -> Unit)? = null) {
         if (!q.music) Queue.leaveMusic()
         val route = if (q.music) MusicProxy.route else null
+        val config = MusicFallback.current
         val accountId = route?.accountFor(Auth.active?.id)
         val token = requests.begin()
         Streams.prefetch(q.id, q.music)
@@ -713,12 +747,13 @@ class PlaybackService : MediaSessionService() {
                             .setArtworkUri(q.thumb?.let { Uri.parse(it) })
                             .setExtras(android.os.Bundle().apply { putBoolean(EXTRA_MUSIC, q.music) })
                             .build()
-                    ).build()
+                    ).build(), token
                 )
             }.onFailure { ErrorLog.log("Очередь ${q.id}", it) }
             main.post {
                 if (!requests.finish(token)) return@post
-                if (q.music && (route !== MusicProxy.route || route?.accountFor(Auth.active?.id) != accountId)) return@post
+                if (q.music && (config !== MusicFallback.current || route !== MusicProxy.route ||
+                        route?.accountFor(Auth.active?.id) != accountId)) return@post
                 val item = result.getOrElse {
                     if (it is MusicVerificationRequired) {
                         requests.cancel()
@@ -736,9 +771,9 @@ class PlaybackService : MediaSessionService() {
                     return@post
                 }
                 saveResume()
-                applyQuality(resolved[q.id])
+                applyQuality(source(item))
                 qualityFor = null
-                val from = if (q.music || resolved[q.id]?.live?.isNotEmpty() == true) C.TIME_UNSET else Prefs.resumePosition(q.id)
+                val from = if (q.music || source(item)?.live?.isNotEmpty() == true) C.TIME_UNSET else Prefs.resumePosition(q.id)
                 player.setMediaItem(item, from)
                 player.prepare()
                 player.play()
@@ -944,7 +979,7 @@ class PlaybackService : MediaSessionService() {
 
     /** Громкие ролики приглушаем до эталона YouTube (только ослабление — работает и с offload). */
     private fun applyVolume() {
-        val loud = player.currentMediaItem?.mediaId?.let { resolved[it]?.loudnessDb } ?: 0f
+        val loud = source(player.currentMediaItem)?.loudnessDb ?: 0f
         val base = if (Prefs.normalize && loud > 0) Math.pow(10.0, -loud / 20.0).toFloat() else 1f
         player.volume = base * fade
     }

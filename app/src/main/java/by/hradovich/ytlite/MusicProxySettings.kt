@@ -34,6 +34,7 @@ internal object MusicProxySettings {
     }
 
     @Volatile private var endpoint: Endpoint? = null
+    val unavailable: Boolean get() = endpoint != null && MusicProxy.route == null
 
     fun init(ctx: Context) {
         endpoint = null

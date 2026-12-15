@@ -42,6 +42,7 @@ class App : Application(), ImageLoaderFactory {
         ErrorLog.init(this)
         Prefs.init(this)
         MusicProxySettings.init(this)
+        MusicFallbackSettings.init(this)
         // Новая версия — начинаем журнал ошибок с чистого листа
         if (Prefs.lastVersion != BuildConfig.VERSION_NAME) {
             ErrorLog.clear()

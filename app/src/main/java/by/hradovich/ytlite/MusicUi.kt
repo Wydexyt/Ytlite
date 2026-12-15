@@ -50,8 +50,13 @@ object MusicNav {
         val service = PlaybackService.instance ?: return
         val token = service.requests.token
         val route = MusicProxy.route
+        val config = MusicFallback.current
         val account = Auth.active?.id
         val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        val active = {
+            !cancelled.get() && token == service.requests.token && config === MusicFallback.current &&
+                MusicProxy.route === route && account == Auth.active?.id
+        }
         val loading = AlertDialog.Builder(act).setTitle(item.title).setMessage(R.string.music_check_stream)
             .setNegativeButton(R.string.cancel, null).show()
         loading.setOnDismissListener { cancelled.set(true) }
@@ -59,17 +64,17 @@ object MusicNav {
             var checkingId = item.unavailableId
             val check = runCatching {
                 MusicPlayback.resolve(item, { query ->
-                    if (cancelled.get()) emptyList() else Music.recordingsForPlayback(query)
+                    if (!active()) emptyList() else Music.recordingsForPlayback(query)
                 }) { id ->
                     checkingId = id
-                    !cancelled.get() && runCatching { service.checkMusicStream(id) }.getOrElse {
+                    active() && runCatching { service.checkMusicStream(id, active) }.getOrElse {
                         if (it is MusicVerificationRequired) throw it
                         false
                     }
                 }
             }
             act.runOnUiThread {
-                val current = service.requests.token == token && MusicProxy.route === route && account == Auth.active?.id
+                val current = active()
                 val visible = loading.isShowing
                 loading.dismiss()
                 if (!current || !visible || act.isFinishing || act.isDestroyed) return@runOnUiThread
@@ -417,6 +422,17 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
             }
         }
         proxyLabel()
+        root.findViewById<TextView>(R.id.mFallback).apply {
+            fun label() = setText(if (MusicFallback.current.servers.isEmpty())
+                R.string.music_fallback_off else R.string.music_fallback_on)
+            label()
+            setOnClickListener {
+                MusicFallbackSettings.show(act) {
+                    label()
+                    PlaybackService.instance?.onMusicAccountChanged()
+                }
+            }
+        }
         regionLabel()
         mark()
         refresh.setColorSchemeColors(0xFFFF0033.toInt())

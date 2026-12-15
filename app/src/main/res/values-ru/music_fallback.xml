@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="music_fallback_off">Резерв выкл.</string>
+    <string name="music_fallback_on">Резерв вкл.</string>
+    <string name="music_fallback_title">Резервный источник музыки</string>
+    <string name="music_fallback_description">Если YouTube не отдаёт аудио, YT Lite попробует тот же трек через Invidious. Сервер увидит ID трека и IP подключения. Данные аккаунта не передаются. При включённом музыкальном прокси запросы и аудио идут через него.\n\nВведите HTTPS-адрес доверенного API без пути и пароля. Второй сервер необязателен.</string>
+    <string name="music_fallback_primary">Invidious · https://…</string>
+    <string name="music_fallback_secondary">Второй сервер · https://…</string>
+    <string name="music_fallback_piped">Второй сервер — Piped (экспериментально)</string>
+    <string name="music_fallback_invalid">Укажите отдельный HTTPS-адрес без пути, параметров и пароля.</string>
+</resources>

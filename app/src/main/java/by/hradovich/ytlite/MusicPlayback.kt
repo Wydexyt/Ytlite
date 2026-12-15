@@ -4,7 +4,7 @@ import org.json.JSONObject
 import java.io.IOException
 
 internal class MusicVerificationRequired : IOException()
-internal class MusicUnavailable : IOException()
+internal class MusicUnavailable(val unplayable: Boolean = false) : IOException()
 
 internal object MusicPlayerResponse {
     fun checked(id: String, response: JSONObject): JSONObject {
@@ -15,7 +15,8 @@ internal object MusicPlayerResponse {
             throw MusicVerificationRequired()
         }
         if (status != "OK" || response.optJSONObject("videoDetails")?.optString("videoId") != id) {
-            throw MusicUnavailable()
+            val returned = response.optJSONObject("videoDetails")?.optString("videoId").orEmpty()
+            throw MusicUnavailable(status == "UNPLAYABLE" && (returned.isEmpty() || returned == id))
         }
         return response
     }

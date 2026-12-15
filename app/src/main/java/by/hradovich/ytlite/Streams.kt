@@ -45,9 +45,14 @@ class Resolved(
 ) {
     internal var musicRoute: MusicRoute? = null
     internal var musicAccountId: String? = null
+    internal var remote: RemoteAudio? = null
+    internal var fallback: MusicFallback? = null
+    internal var resolvedAt = 0L
 
-    internal fun currentAccount(): Boolean = musicAccountId == null ||
-        (musicRoute === MusicProxy.route && musicAccountId == Auth.active?.id && Auth.loggedIn)
+    internal fun currentAccount(): Boolean =
+        (fallback == null || (fallback === MusicFallback.current && musicRoute === MusicProxy.route)) &&
+            (musicAccountId == null ||
+                (musicRoute === MusicProxy.route && musicAccountId == Auth.active?.id && Auth.loggedIn))
     val portrait: Boolean get() = videos.firstOrNull()?.let { it.height > it.width } ?: false
 
     /** Media3 ставит MIME DASH и обычным записям. Только у эфира своя шкала времени. */
@@ -57,11 +62,14 @@ class Resolved(
 
 object Streams {
     private val pool = Executors.newCachedThreadPool()
-    private class Entry(val time: Long, val future: Future<Resolved>)
-    private data class Key(val id: String, val route: MusicRoute?, val accountId: String?)
+    private class Entry(val time: Long, val future: Future<Resolved>) {
+        @Volatile var backup: Future<Resolved?>? = null
+    }
+    // У обычного видео fallback всегда null, даже если у музыки нет прокси.
+    private data class Key(val id: String, val route: MusicRoute?, val accountId: String?, val fallback: MusicFallback?)
     private fun streamKey(id: String, music: Boolean): Key {
         val route = if (music) MusicProxy.route else null
-        return Key(id, route, route?.accountFor(Auth.active?.id))
+        return Key(id, route, route?.accountFor(Auth.active?.id), if (music) MusicFallback.current else null)
     }
     private val cache = ConcurrentHashMap<Key, Entry>()
     private const val TTL = 3L * 60 * 60 * 1000 // ссылки YouTube живут ~6 часов
@@ -80,32 +88,69 @@ object Streams {
         cache.remove(streamKey(id, music))
     }
 
-    fun get(id: String, music: Boolean = false): Resolved {
+    internal fun get(id: String, music: Boolean = false, skip: AudioServer? = null,
+            active: () -> Boolean = { true }): Resolved {
         val key = streamKey(id, music)
-        val f = future(key)
-        return try {
-            f.get().also {
-                if (!it.currentAccount() || key != streamKey(id, music)) throw java.io.IOException()
-            }
+        val entry = future(key)
+        val result = try {
+            entry.backup?.get() ?: entry.future.get()
         } catch (e: ExecutionException) {
-            cache.computeIfPresent(key) { _, entry -> entry.takeUnless { it.future === f } }
-            if (music && e.cause is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException)
-                throw MusicVerificationRequired()
-            throw (e.cause as? Exception) ?: e
+            val cause = e.cause ?: e
+            val other = if (music && MusicFallback.eligible(cause)) backup(key, entry, skip, active) else null
+            if (other == null) {
+                cache.remove(key, entry)
+                if (music && cause is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException)
+                    throw MusicVerificationRequired()
+                throw (cause as? Exception) ?: e
+            }
+            other
         }
+        if (!result.currentAccount() || key != streamKey(id, music) || !active()) throw java.io.IOException()
+        return result
+    }
+
+    /** Отказ уже на CDN. Не подменяем закрытый контент или трансляции. */
+    internal fun afterCdnFailure(id: String, previous: Resolved, active: () -> Boolean): Resolved? {
+        val key = streamKey(id, true)
+        val entry = cache[key] ?: return null
+        if (previous.remote != null || previous.live.isNotEmpty() || id in viaAccount ||
+            !entry.future.isDone || runCatching { entry.future.get() }.getOrNull() !== previous) return null
+        return backup(key, entry, null, active)
+    }
+
+    private fun backup(key: Key, entry: Entry, skip: AudioServer?, active: () -> Boolean): Resolved? {
+        val config = key.fallback ?: return null
+        if (config.servers.isEmpty() || MusicProxySettings.unavailable || !active()) return null
+        val f = synchronized(entry) {
+            entry.backup ?: pool.submit(Callable {
+                config.resolve(key.id, key.route?.client, skip) {
+                    active() && cache[key] === entry && key == streamKey(key.id, true)
+                }?.apply {
+                    fallback = config
+                    musicRoute = key.route
+                    musicAccountId = key.accountId
+                }
+            }).also { entry.backup = it }
+        }
+        val result = try { f.get() } catch (_: ExecutionException) { null }
+        if (result == null) synchronized(entry) { if (entry.backup === f) entry.backup = null }
+        return result?.takeIf { active() && it.currentAccount() && cache[key] === entry }
     }
 
     @Synchronized
-    private fun future(key: Key): Future<Resolved> {
+    private fun future(key: Key): Entry {
         val now = System.currentTimeMillis()
         cache[key]?.let {
-            val live = it.future.isDone && runCatching { it.future.get().live.isNotEmpty() }.getOrDefault(false)
+            val backup = it.backup
+            val expires = if (backup?.isDone == true) runCatching { backup.get()?.remote?.validUntil }.getOrNull() else null
+            val live = backup == null && it.future.isDone && runCatching { it.future.get().live.isNotEmpty() }.getOrDefault(false)
             val ttl = if (live) LIVE_TTL else TTL
-            if (now - it.time < ttl) return it.future
+            if (now - it.time < ttl && (expires == null || now < expires)) return it
         }
         val active = Auth.active?.id
         cache.entries.removeIf { now - it.value.time >= TTL || (it.key.route != null && it.key.route !== MusicProxy.route)
-            || (it.key.accountId != null && it.key.accountId != active) }
+            || (it.key.accountId != null && it.key.accountId != active)
+            || (it.key.fallback != null && it.key.fallback !== MusicFallback.current) }
         val f = pool.submit(Callable {
             MusicProxy.withClient(key.route) {
                 val result = if (key.route != null && key.accountId != null) {
@@ -124,8 +169,7 @@ object Streams {
                 }
             }
         })
-        cache[key] = Entry(now, f)
-        return f
+        return Entry(now, f).also { cache[key] = it }
     }
 
     fun warmUp() {

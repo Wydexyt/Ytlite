@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="music_fallback_off">Fallback off</string>
+    <string name="music_fallback_on">Fallback on</string>
+    <string name="music_fallback_title">Music fallback</string>
+    <string name="music_fallback_description">If YouTube cannot deliver audio, YT Lite will try the same track through Invidious. The server sees the track ID and connection IP. No account data is sent. If the music proxy is enabled, both requests and audio use it.\n\nEnter a trusted HTTPS API address without a path or password. A second server is optional.</string>
+    <string name="music_fallback_primary">Invidious · https://…</string>
+    <string name="music_fallback_secondary">Second server · https://…</string>
+    <string name="music_fallback_piped">Use Piped for the second server (experimental)</string>
+    <string name="music_fallback_invalid">Enter a distinct HTTPS address without a path, parameters or password.</string>
+</resources>

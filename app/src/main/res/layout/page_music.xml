@@ -36,6 +36,11 @@
                 android:text="@string/music_proxy_off" />
 
             <TextView
+                android:id="@+id/mFallback"
+                style="@style/Chip"
+                android:text="@string/music_fallback_off" />
+
+            <TextView
                 android:id="@+id/mSpotify"
                 style="@style/Chip"
                 android:text="@string/spotify_import" />
