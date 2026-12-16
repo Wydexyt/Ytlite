@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="offline_title">Загрузки</string>
+    <string name="offline_download">Скачать трек</string>
+    <string name="offline_playlist">Скачать весь список</string>
+    <string name="offline_pending">Добавлено в загрузки</string>
+    <string name="offline_preparing">Подготовка · %1$s</string>
+    <string name="offline_failed">Загрузка не удалась. Проверьте подключение и свободное место.</string>
+    <string name="offline_busy">Сначала дождитесь завершения загрузок или остановите их.</string>
+    <string name="offline_stop">Остановить все</string>
+    <string name="offline_progress">%1$d из %2$d · %3$s</string>
+    <string name="offline_result">%1$s · скачано %2$d из %3$d</string>
+    <string name="offline_count">Скачано %1$d из %2$d</string>
+    <string name="offline_lists">Подборки и незавершённые загрузки</string>
+    <string name="offline_songs">Скачанные треки</string>
+    <string name="offline_empty">Здесь появятся треки и плейлисты для прослушивания без интернета. Удерживайте песню или нажмите на стрелку вниз в плеере или плейлисте.</string>
+    <string name="offline_missing">Нет скачанных треков. Возобновите загрузку при подключении к интернету.</string>
+    <string name="offline_retry">Докачать</string>
+    <string name="offline_delete">Удалить загрузку</string>
+    <string name="offline_remove_song">Удалить файл с устройства? Он также исчезнет из скачанных плейлистов. В YouTube Music трек останется.</string>
+    <string name="offline_remove_list">Удалить скачанный список? Треки, скачанные отдельно или в других плейлистах, останутся.</string>
+    <string name="offline_interrupted">Не удалось продолжить песню. Нажмите ▶ для повтора или переключите трек.</string>
+</resources>

@@ -32,6 +32,14 @@
             android:textSize="13sp" />
 
         <ImageButton
+            android:id="@+id/muDownload"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/offline_download"
+            android:src="@drawable/ic_download" />
+
+        <ImageButton
             android:id="@+id/muTimer"
             android:layout_width="48dp"
             android:layout_height="48dp"

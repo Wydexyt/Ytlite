@@ -279,6 +279,7 @@ class MainActivity : Activity() {
             link != null -> openVideo(link.first, null, link.second)
             i.action == Intent.ACTION_VIEW || i.action == Intent.ACTION_SEND ->
                 Toast.makeText(this, R.string.link_unsupported, Toast.LENGTH_SHORT).show()
+            i.getBooleanExtra("offline_downloads", false) -> openDownloads()
             i.getBooleanExtra(EXTRA_EXPAND, false) ->
                 if (PlaybackService.instance?.currentIsMusic == true) showMusicPlayer() else expandPlayer()
         }
@@ -469,6 +470,12 @@ class MainActivity : Activity() {
 
     fun openSpotifyImport() = openPage(SpotifyPage(this, pagesBox))
 
+    fun openDownloads(key: String? = null) {
+        if (player.expanded) collapsePlayer()
+        if (music.visible) music.hide()
+        openPage(DownloadsPage(this, pagesBox, key))
+    }
+
     fun openMusicVersions(text: String, youtubeOnly: Boolean = false) {
         if (music.visible) music.hide()
         openPage(MusicPageView(this, pagesBox, null, null, query = text, versions = true, youtubeOnly = youtubeOnly))
@@ -626,6 +633,8 @@ class MainActivity : Activity() {
     }
 
     private fun accountChanged() {
+        if (OfflineMusic.busy) OfflineMusic.cancel()
+        if (pages.any { it is DownloadsPage }) closeAllPages()
         shownAccount = Auth.active?.id
         PlaybackService.instance?.onMusicAccountChanged()
         setBadge(0)

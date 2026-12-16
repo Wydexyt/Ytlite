@@ -44,7 +44,8 @@ object MusicNav {
                         onPlaylist?.invoke()
                     } else playSong(act, song.toQueue(), song.playlistId)
                 }
-                if (item.playable) start(item) else retry(act, item, ::start)
+                if (item.playable || item.queueId?.let { OfflineMusic.store().audio(it) } != null) start(item)
+                else retry(act, item, ::start)
             }
             MusicItem.Type.MIX -> playMix(act, item.playlistId ?: item.id, null)
             else -> act.openMusicPage(item.id, item.type)
@@ -138,7 +139,7 @@ object MusicNav {
     fun playSong(act: MainActivity, q: QItem, playlistId: String?) {
         Queue.startMusic(emptyList(), emptyList(), shuffle = false)
         val requests = play(act, q)?.requests ?: return
-        if (!Prefs.musicRadio && playlistId == null) return
+        if (q.offline || !Net.online() || (!Prefs.musicRadio && playlistId == null)) return
         val token = requests.token
         val session = Queue.musicSession
         Net.io.execute {
@@ -207,6 +208,8 @@ object MusicNav {
         m.menu.add(0, 2, 1, R.string.add_to_queue)
         m.menu.add(0, 3, 2, R.string.share)
         m.menu.add(0, 5, 3, R.string.music_versions)
+        val downloaded = OfflineMusic.store().audio(requireNotNull(item.queueId)) != null
+        m.menu.add(0, 6, 4, if (downloaded) R.string.offline_delete else R.string.offline_download)
         m.setOnMenuItemClickListener {
             val q = item.toQueue()
             when (it.itemId) {
@@ -219,10 +222,24 @@ object MusicNav {
                 3 -> Share.video(anchor.context, q.id, item.title)
                 4 -> toggleLike(act, item.id, liked)
                 5 -> alternatives(act, item)
+                6 -> downloadSong(act, q)
             }
             true
         }
         m.show()
+    }
+
+    fun downloadSong(act: MainActivity, q: QItem) {
+        val set = OfflineSet.song(q)
+        if (OfflineMusic.store().audio(q.id) != null) confirmRemoval(act, set.key, q.title)
+        else OfflineMusic.enqueue(act, set)
+    }
+
+    fun confirmRemoval(act: MainActivity, key: String, title: String) {
+        AlertDialog.Builder(act).setTitle(title)
+            .setMessage(if (key.startsWith("list:")) R.string.offline_remove_list else R.string.offline_remove_song)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.offline_delete) { _, _ -> OfflineMusic.remove(act, key) }.show()
     }
 }
 
@@ -230,6 +247,7 @@ object MusicNav {
 class MusicSectionsAdapter(
     private val act: MainActivity,
     private val openRow: ((MusicItem, List<MusicItem>) -> Unit)? = null,
+    private val offlineMenu: ((MusicItem) -> Unit)? = null,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     companion object {
         private const val LIKES = "likes"
@@ -280,7 +298,7 @@ class MusicSectionsAdapter(
 
     private fun bindLike(v: View, item: MusicItem) {
         val btn = v.findViewById<ImageButton>(R.id.mrLike)
-        if (!item.playable) {
+        if (!item.playable || offlineMenu != null) {
             btn.visibility = View.GONE
             return
         }
@@ -340,7 +358,7 @@ class MusicSectionsAdapter(
         v.findViewById<TextView>(R.id.mrSub).text = description(item)
         bindCover(v.findViewById(R.id.mrThumb), item, 10, 48)
         v.setOnClickListener { openRow?.invoke(item, section) ?: MusicNav.open(act, item, section) }
-        v.setOnLongClickListener { MusicNav.menu(it, item); true }
+        v.setOnLongClickListener { offlineMenu?.invoke(item) ?: MusicNav.menu(it, item); true }
         bindLike(v, item)
     }
 
@@ -422,6 +440,7 @@ class MusicTab(private val act: MainActivity, parent: ViewGroup) {
         list.adapter = adapter
         chips.forEachIndexed { i, c -> c.setOnClickListener { select(i) } }
         root.findViewById<View>(R.id.mSpotify).setOnClickListener { act.openSpotifyImport() }
+        root.findViewById<View>(R.id.mDownloads).setOnClickListener { act.openDownloads() }
         region.setOnClickListener { chooseRegion() }
         proxy.setOnClickListener {
             MusicProxySettings.show(act) {
@@ -579,6 +598,7 @@ class MusicPageView(
     private val sections = MusicSectionsAdapter(act, ::openRow)
     private val header = Header()
     private var page: MusicPage? = null
+    private val account = Auth.active?.id
 
     init {
         view.findViewById<View>(R.id.back).setOnClickListener {
@@ -820,6 +840,17 @@ class MusicPageView(
             v.findViewById<View>(R.id.mhButtons).visibility = if (tracks.isEmpty()) View.GONE else View.VISIBLE
             v.findViewById<View>(R.id.mhPlay).setOnClickListener { playAll(false) }
             v.findViewById<View>(R.id.mhShuffle).setOnClickListener { playAll(true) }
+            v.findViewById<View>(R.id.mhDownload).apply {
+                visibility = if (type == MusicItem.Type.PLAYLIST || type == MusicItem.Type.ALBUM) View.VISIBLE else View.GONE
+                setOnClickListener {
+                    if (account != Auth.active?.id) return@setOnClickListener
+                    val id = browseId ?: return@setOnClickListener
+                    val owner = account
+                    OfflineMusic.enqueue(act, "list:$id", p.title) { active ->
+                        OfflineSet.playlist(id, p, active) { cursor -> Music.more(cursor, owner) }
+                    }
+                }
+            }
         }
     }
 }
@@ -833,6 +864,11 @@ class MusicScreen(private val act: MainActivity, val root: View) {
     private val pos: TextView = root.findViewById(R.id.muPos)
     private val dur: TextView = root.findViewById(R.id.muDur)
     private val play: ImageButton = root.findViewById(R.id.muPlay)
+    private val download: ImageButton = root.findViewById(R.id.muDownload)
+    private val downloadListener: () -> Unit = {
+        download.tag = null
+        if (visible) (waiting?.id ?: controller?.currentMediaItem?.mediaId)?.let { updateDownload(it) }
+    }
     private val shuffle: ImageButton = root.findViewById(R.id.muShuffle)
     private val repeat: ImageButton = root.findViewById(R.id.muRepeat)
     private val radio: TextView = root.findViewById(R.id.muRadio)
@@ -886,6 +922,15 @@ class MusicScreen(private val act: MainActivity, val root: View) {
             PlaybackService.instance?.playNext(fromUser = true) ?: controller?.seekToNext()
         }
         root.findViewById<View>(R.id.muTimer).setOnClickListener { chooseSleep() }
+        download.setOnClickListener {
+            val current = controller?.currentMediaItem
+            val q = waiting ?: current?.takeIf { PlaybackService.isMusic(it) }?.let {
+                val md = it.mediaMetadata
+                QItem(it.mediaId, md.title?.toString().orEmpty(), md.artist?.toString().orEmpty(),
+                    md.artworkUri?.toString(), music = true)
+            }
+            if (q != null) MusicNav.downloadSong(act, q)
+        }
         root.findViewById<View>(R.id.muLyrics).setOnClickListener { toggleLyrics() }
         likeBtn.setOnClickListener { rate(if (likeStatus == "LIKE") "INDIFFERENT" else "LIKE") }
         dislikeBtn.setOnClickListener { rate(if (likeStatus == "DISLIKE") "INDIFFERENT" else "DISLIKE") }
@@ -928,6 +973,8 @@ class MusicScreen(private val act: MainActivity, val root: View) {
         c.addListener(listener)
         Queue.listen(queueListener)
         Likes.listen(likesListener)
+        OfflineMusic.listen(downloadListener)
+        download.tag = null
         update()
     }
 
@@ -935,6 +982,7 @@ class MusicScreen(private val act: MainActivity, val root: View) {
         controller?.removeListener(listener)
         Queue.unlisten(queueListener)
         Likes.unlisten(likesListener)
+        OfflineMusic.unlisten(downloadListener)
         controller = null
         ui.removeCallbacks(tick)
     }
@@ -946,6 +994,7 @@ class MusicScreen(private val act: MainActivity, val root: View) {
     fun show(q: QItem? = null) {
         if (q != null) {
             waiting = q
+            updateDownload(q.id)
             waitingAt = android.os.SystemClock.elapsedRealtime()
             title.text = q.title
             artist.text = q.channel
@@ -1000,7 +1049,16 @@ class MusicScreen(private val act: MainActivity, val root: View) {
             cover.load(art?.let { big(it) }) { crossfade(true) }
         }
         play.setImageResource(if (c.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-        loadInfo(item.mediaId)
+        updateDownload(item.mediaId)
+        val online = !PlaybackService.offlineOnly(item) && Net.online()
+        likeBtn.isEnabled = online
+        dislikeBtn.isEnabled = online
+        if (online) loadInfo(item.mediaId) else if (infoFor != null) {
+            infoFor = null
+            likeStatus = "INDIFFERENT"
+            lyricsId = null
+            updateLike()
+        }
         if (lyricsShown && linesFor != item.mediaId) loadLines()
         updateModes()
         updateProgress()
@@ -1055,6 +1113,14 @@ class MusicScreen(private val act: MainActivity, val root: View) {
                 if (values[i] != 0) Toast.makeText(act, act.getString(R.string.sleep_set, names[i].lowercase()), Toast.LENGTH_SHORT).show()
             }
             .show()
+    }
+
+    private fun updateDownload(id: String) {
+        if (download.tag == id) return
+        download.tag = id
+        val saved = OfflineMusic.store().audio(id) != null
+        download.setImageResource(if (saved) R.drawable.ic_downloaded else R.drawable.ic_download)
+        download.contentDescription = act.getString(if (saved) R.string.offline_delete else R.string.offline_download)
     }
 
     /** Оценка и ссылка на текст — один запрос на трек. */
@@ -1131,6 +1197,10 @@ class MusicScreen(private val act: MainActivity, val root: View) {
         linesFor = id
         lines = emptyList()
         current = -1
+        if (PlaybackService.offlineOnly(item) || !Net.online()) {
+            lyricsAdapter.message = act.getString(R.string.no_lyrics)
+            return
+        }
         lyricsAdapter.message = act.getString(R.string.loading)
         val title = (c.mediaMetadata.title ?: item.mediaMetadata.title)?.toString().orEmpty()
         val artistName = (c.mediaMetadata.artist ?: item.mediaMetadata.artist)?.toString().orEmpty()

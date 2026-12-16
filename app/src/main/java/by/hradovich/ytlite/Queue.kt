@@ -7,6 +7,7 @@ data class QItem(
     val channel: String,
     val thumb: String?,
     val music: Boolean = false,
+    val offline: Boolean = false,
 ) {
     companion object {
         fun of(v: Video, music: Boolean = false) = QItem(v.id, v.title, v.channel, v.thumb, music)

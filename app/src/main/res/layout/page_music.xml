@@ -27,6 +27,11 @@
                 android:text="@string/library" />
 
             <TextView
+                android:id="@+id/mDownloads"
+                style="@style/Chip"
+                android:text="@string/offline_title" />
+
+            <TextView
                 android:id="@+id/mRegion"
                 style="@style/Chip" />
 

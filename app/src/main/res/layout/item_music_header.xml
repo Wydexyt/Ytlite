@@ -84,5 +84,15 @@
             android:layout_weight="1"
             android:text="@string/shuffle"
             android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/mhDownload"
+            android:layout_width="44dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/chip"
+            android:contentDescription="@string/offline_playlist"
+            android:src="@drawable/ic_download"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

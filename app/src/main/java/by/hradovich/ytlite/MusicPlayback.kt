@@ -6,6 +6,16 @@ import java.io.IOException
 internal class MusicVerificationRequired : IOException("YouTube Music: требуется вход или проверка аккаунта")
 internal class MusicUnavailable(val unplayable: Boolean = false) : IOException()
 
+internal class MusicInterruption {
+    private var interruptedToken: Long? = null
+
+    // При повторном открытии потока Media3 может сообщить нулевую позицию.
+    fun started(token: Long, positionMs: Long, bytePosition: Long?): Boolean {
+        if (positionMs > 0L || (bytePosition ?: 0L) > 0L) interruptedToken = token
+        return interruptedToken == token
+    }
+}
+
 internal object MusicPlayerResponse {
     fun checked(id: String, response: JSONObject): JSONObject {
         val status = response.optJSONObject("playabilityStatus")?.optString("status")

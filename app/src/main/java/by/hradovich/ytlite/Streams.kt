@@ -29,7 +29,7 @@ import java.util.concurrent.Future
 class AgeGateException(message: String) : Exception(message)
 
 /** Один поток: прямая ссылка и (если удалось) DASH-манифест для неё. */
-class Src(val url: String, val mpd: String?, val width: Int = 0, val height: Int = 0)
+class Src(val url: String, val mpd: String?, val width: Int = 0, val height: Int = 0, val size: Long? = null)
 
 class LiveManifest(val url: String, val mimeType: String)
 
@@ -48,8 +48,10 @@ class Resolved(
     internal var remote: RemoteAudio? = null
     internal var fallback: MusicFallback? = null
     internal var resolvedAt = 0L
+    internal var localOwner: String? = null
 
     internal fun currentAccount(): Boolean =
+        (localOwner == null || localOwner == OfflineMusic.owner) &&
         (fallback == null || (fallback === MusicFallback.current && musicRoute === MusicProxy.route)) &&
             (musicAccountId == null ||
                 (musicRoute === MusicProxy.route && musicAccountId == Auth.active?.id && Auth.loggedIn))
@@ -261,7 +263,8 @@ object Streams {
 
         return Resolved(
             videos = videos.map { Src(it.content, mpd(it.content, it.itagItem, it.deliveryMethod, dur), it.width, it.height) },
-            audio = Src(audio.content, mpd(audio.content, audio.itagItem, audio.deliveryMethod, dur)),
+            audio = Src(audio.content, mpd(audio.content, audio.itagItem, audio.deliveryMethod, dur),
+                size = audio.itagItem?.contentLength?.takeIf { it > 0 }),
             title = info.name,
             uploader = info.uploaderName.orEmpty(),
             thumb = info.thumbnails.maxByOrNull { it.width }?.url,
@@ -412,7 +415,7 @@ object AccountStreams {
 
         fun src(f: F) = Src(
             f.url, runCatching { YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(f.url, f.itag, dur) }.getOrNull(),
-            f.o.optInt("width"), f.o.optInt("height")
+            f.o.optInt("width"), f.o.optInt("height"), f.o.optLong("contentLength").takeIf { it > 0 }
         )
         val thumbs = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
         return Resolved(

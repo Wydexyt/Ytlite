@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="offline_title">Downloads</string>
+    <string name="offline_download">Download track</string>
+    <string name="offline_playlist">Download entire list</string>
+    <string name="offline_pending">Added to downloads</string>
+    <string name="offline_preparing">Preparing · %1$s</string>
+    <string name="offline_failed">Download failed. Check your connection and free space.</string>
+    <string name="offline_busy">Wait for downloads to finish or stop them first.</string>
+    <string name="offline_stop">Stop all</string>
+    <string name="offline_progress">%1$d of %2$d · %3$s</string>
+    <string name="offline_result">%1$s · downloaded %2$d of %3$d</string>
+    <string name="offline_count">Downloaded %1$d of %2$d</string>
+    <string name="offline_lists">Collections and unfinished downloads</string>
+    <string name="offline_songs">Downloaded tracks</string>
+    <string name="offline_empty">Download music to listen offline. Hold a song or tap the download arrow in the player or playlist.</string>
+    <string name="offline_missing">No downloaded tracks. Resume the download when online.</string>
+    <string name="offline_retry">Resume</string>
+    <string name="offline_delete">Remove download</string>
+    <string name="offline_remove_song">Remove the file from this device and all offline playlists? The song stays in YouTube Music.</string>
+    <string name="offline_remove_list">Remove this download? Tracks saved separately or in other playlists will stay.</string>
+    <string name="offline_interrupted">Playback interrupted. Press ▶ to retry or skip to the next song.</string>
+</resources>
