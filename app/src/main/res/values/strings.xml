@@ -173,6 +173,10 @@
     <string name="saved_to">Saved to “%1$s”</string>
     <string name="removed_from">Removed from “%1$s”</string>
     <string name="new_playlist">New playlist</string>
+    <string name="music_create_first">No playlists available. Create a new one to save this song.</string>
+    <string name="music_private_playlist">Only you can see this playlist in YouTube Music.</string>
+    <string name="music_already_saved">This song is already in the playlist</string>
+    <string name="music_created">Created playlist “%1$s”</string>
     <string name="playlist_name">Name</string>
     <string name="create">Create</string>
     <string name="done">Done</string>

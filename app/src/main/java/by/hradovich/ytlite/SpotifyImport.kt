@@ -226,6 +226,12 @@ object SpotifyImport {
                 }
                 val created = if (duplicate) null else transfer.send(row, playlistId)
                 db.saved(batch, accountId, row, created)
+                val savedTo = created ?: playlistId
+                if (savedTo != null && PlaylistCopyStore.supports(savedTo) && row.entry.kind == SpotifyKind.TRACK) {
+                    runCatching {
+                        PlaylistCopyStore.forAccount(accountId).remember(savedTo, row.entry.playlist, requireNotNull(row.item).toQueue())
+                    }.onFailure { ErrorLog.log("Копия плейлиста", it) }
+                }
                 publish(listOf(row.copy(state = MatchState.SAVED)))
                 if (row.entry.kind == SpotifyKind.TRACK && row.entry.playlist.isBlank()) {
                     main.post { if (Auth.active?.id == accountId) Likes.seen(requireNotNull(row.item).id, true) }

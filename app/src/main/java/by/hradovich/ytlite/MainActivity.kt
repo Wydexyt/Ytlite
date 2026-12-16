@@ -468,6 +468,12 @@ class MainActivity : Activity() {
         PlaybackService.instance?.refreshCarLibrary()
     }
 
+    fun onPlaylistChanged(id: String) {
+        onMusicLibraryChanged()
+        if (libraryTab.loaded) libraryTab.reset()
+        pages.filterIsInstance<MusicPageView>().forEach { it.playlistChanged(id) }
+    }
+
     fun openSpotifyImport() = openPage(SpotifyPage(this, pagesBox))
 
     fun openDownloads(key: String? = null) {
@@ -634,7 +640,7 @@ class MainActivity : Activity() {
 
     private fun accountChanged() {
         if (OfflineMusic.busy) OfflineMusic.cancel()
-        if (pages.any { it is DownloadsPage }) closeAllPages()
+        if (pages.any { it is DownloadsPage || it is MusicPageView }) closeAllPages()
         shownAccount = Auth.active?.id
         PlaybackService.instance?.onMusicAccountChanged()
         setBadge(0)

@@ -167,6 +167,10 @@
     <string name="saved_to">Сохранено в «%1$s»</string>
     <string name="removed_from">Убрано из «%1$s»</string>
     <string name="new_playlist">Новый плейлист</string>
+    <string name="music_create_first">Нет доступных плейлистов. Можно создать новый и сразу сохранить в него песню.</string>
+    <string name="music_private_playlist">Плейлист будет доступен только вам в YouTube Music.</string>
+    <string name="music_already_saved">Песня уже есть в этом плейлисте</string>
+    <string name="music_created">Плейлист «%1$s» создан</string>
     <string name="playlist_name">Название</string>
     <string name="create">Создать</string>
     <string name="done">Готово</string>

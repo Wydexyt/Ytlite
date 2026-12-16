@@ -47,9 +47,11 @@ internal object SpotifyData {
 
 /** Одна операция за раз. Подтверждённые сервером изменения записываются до следующего запроса. */
 internal class SpotifyTransfer(
-    private val request: (String, JSONObject) -> JSONObject,
+    request: (String, JSONObject) -> JSONObject,
     private val page: (String) -> MusicPage,
 ) {
+    private val playlists = MusicPlaylists(request)
+
     /** Только при создании плейлиста возвращает новый playlistId. */
     fun send(row: ImportRow, playlistId: String?): String? {
         require(row.state == MatchState.FOUND)
@@ -60,14 +62,9 @@ internal class SpotifyTransfer(
                 if (row.entry.playlist.isBlank()) {
                     like("videoId", item.id)
                 } else if (playlistId == null) {
-                    val response = post("playlist/create", JSONObject().put("title", row.entry.playlist)
-                        .put("privacyStatus", "PRIVATE").put("videoIds", JSONArray().put(item.id)))
-                    return response.optString("playlistId").takeIf { it.isNotBlank() } ?: throw IOException()
+                    return playlists.create(row.entry.playlist, item.id)
                 } else {
-                    val add = JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", item.id)
-                    val response = post("browse/edit_playlist", JSONObject().put("playlistId", playlistId)
-                        .put("actions", JSONArray().put(add)))
-                    if (response.optString("status") != "STATUS_SUCCEEDED") throw IOException()
+                    playlists.add(playlistId, item.id)
                 }
             }
             SpotifyKind.ALBUM -> {
@@ -78,22 +75,13 @@ internal class SpotifyTransfer(
             SpotifyKind.ARTIST -> {
                 require(item.type == MusicItem.Type.ARTIST)
                 val channel = if (item.id.startsWith("UC")) item.id else page(item.id).channelId ?: throw IOException()
-                post("subscription/subscribe", JSONObject().put("channelIds", JSONArray().put(channel)))
+                playlists.post("subscription/subscribe", JSONObject().put("channelIds", JSONArray().put(channel)))
             }
         }
         return null
     }
 
     private fun like(field: String, id: String) {
-        post("like/like", JSONObject().put("target", JSONObject().put(field, id)))
-    }
-
-    private fun post(endpoint: String, body: JSONObject): JSONObject {
-        val result = request(endpoint, body)
-        val status = result.optString("status")
-        if (result.length() == 0 || result.has("error") || (status.isNotEmpty() && status != "STATUS_SUCCEEDED")
-            || result.optJSONArray("alerts")?.optJSONObject(0)?.optJSONObject("alertRenderer")?.optString("type") == "ERROR"
-        ) throw IOException()
-        return result
+        playlists.post("like/like", JSONObject().put("target", JSONObject().put(field, id)))
     }
 }

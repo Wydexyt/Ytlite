@@ -20,10 +20,11 @@ class MusicItem(
     val playlistId: String? = null,
     val liked: Boolean = false, // трек уже в «Понравившейся музыке» (если YouTube Music это сообщил)
     val videoType: String = "",
-    // У серой строки бывает исходный videoId. Для очереди он пригоден, для записи в библиотеку — нет.
+    // У серой строки бывает исходный videoId. Не считаем её доступной при автоматическом импорте.
     val unavailableId: String = "",
     // У повторов одной песни в пользовательском плейлисте разные playlistSetVideoId.
     val playlistEntryId: String = "",
+    val copyOnly: Boolean = false,
 ) {
     enum class Type { SONG, ALBUM, PLAYLIST, ARTIST, MIX }
 
@@ -64,6 +65,7 @@ class MusicPage(
     val savePlaylistId: String? = null, // альбом/плейлист: что сохранять в библиотеку
     val saved: Boolean = false,
     val continuation: MusicCursor? = null,
+    val hasCopy: Boolean = false,
 )
 
 /** Что лайкнуто в этой сессии (и что YouTube Music пометил лайкнутым) — для кнопок в строках и в плеере. */
@@ -265,26 +267,56 @@ object Music {
         },
     )
 
-    internal fun libraryItems(browseId: String, accountId: String? = null) =
-        sections(post("browse", JSONObject().put("browseId", browseId), accountId = accountId)).flatMap { it.items }
+    internal fun libraryItems(browseId: String, accountId: String? = null): List<MusicItem> {
+        val owner = accountId ?: Auth.active?.id
+        fun fetch() = sections(post("browse", JSONObject().put("browseId", browseId), accountId = owner))
+            .flatMap { it.items }
+        if (browseId != "FEmusic_liked_playlists" || owner == null) return fetch()
+        val copies = PlaylistCopyStore.forAccount(owner)
+        val result = runCatching { if (Net.online()) fetch() else emptyList() }
+        val items = copies.library(result.getOrDefault(emptyList()))
+        if (items.isEmpty()) result.getOrThrow()
+        return items
+    }
 
     /** Библиотека: понравившиеся треки, плейлисты, альбомы, исполнители. */
     fun library(): List<MusicSection> {
+        val owner = Auth.active?.id ?: return emptyList()
         val out = ArrayList<MusicSection>()
         fun part(browseId: String, title: String, filter: (MusicItem) -> Boolean = { true }) {
             runCatching {
-                val items = libraryItems(browseId).filter(filter)
+                val items = libraryItems(browseId, owner).filter(filter)
                 if (items.isNotEmpty()) out += MusicSection(title, items, list = false)
             }.onFailure { ErrorLog.log("Музыка: $browseId", it) }
         }
         part("FEmusic_liked_playlists", Lang.str(R.string.music_playlists)) { it.type != MusicItem.Type.SONG }
+        if (!Net.online()) return out
         part("FEmusic_liked_albums", Lang.str(R.string.music_albums))
         part("FEmusic_library_corpus_track_artists", Lang.str(R.string.music_artists))
         return out
     }
 
     /** Альбом, плейлист или исполнитель. */
-    fun page(browseId: String, accountId: String? = null, type: MusicItem.Type? = null): MusicPage {
+    fun page(browseId: String, accountId: String? = null, type: MusicItem.Type? = null,
+             active: () -> Boolean = { true }): MusicPage {
+        val owner = accountId ?: Auth.active?.id
+        if (owner != null && type == MusicItem.Type.PLAYLIST && browseId.startsWith("VLPL")) {
+            val id = browseId.drop(2)
+            val copies = PlaylistCopyStore.forAccount(owner)
+            if (copies.tracks(id)) {
+                return copies.load(id, {
+                    if (!Net.online()) throw IOException("Offline")
+                    fetchPage(browseId, owner, type)
+                }) {
+                    if (!active()) throw IOException("Playlist closed")
+                    more(it, owner)
+                }
+            }
+        }
+        return fetchPage(browseId, accountId, type)
+    }
+
+    private fun fetchPage(browseId: String, accountId: String?, type: MusicItem.Type?): MusicPage {
         fun load(region: String?) = request("browse", JSONObject().put("browseId", browseId),
             accountId = if (region == null) accountId else null, region = region)
         val region = if (publicPage(browseId)) Prefs.musicRegion else ""
@@ -303,7 +335,7 @@ object Music {
         val save = saveInfo(j, localHeader, browseId) ?: guestHeader?.let {
             find(it, "watchEndpoint")?.optString("playlistId")?.takeIf { id -> id.startsWith("OLAK") }?.let { id -> id to false }
         }
-        val primary = sections(j)
+        val primary = if (type == MusicItem.Type.PLAYLIST && browseId.startsWith("VLPL")) playlistSections(j) else sections(j)
         val guest = extra?.let { sections(it, trackLikes = false) }.orEmpty()
         val album = type == MusicItem.Type.ALBUM || browseId.startsWith("MPRE") || browseId.startsWith("VLOLAK")
         val secs = MusicCatalog.merge(primary, guest, album)
@@ -321,6 +353,17 @@ object Music {
             saved = save?.second == true,
             continuation = continuation,
         )
+    }
+
+    /** Рекомендации под плейлистом, включая пустой список, не входят в его состав. */
+    internal fun playlistSections(j: JSONObject): List<MusicSection> {
+        find(j, "musicPlaylistShelfRenderer")?.let {
+            return listOfNotNull(shelf("musicPlaylistShelfRenderer", it, trackLikes = true))
+        }
+        val list = find(j, "musicShelfRenderer")
+        if (list != null && find(list, "playlistItemData") != null)
+            return listOfNotNull(shelf("musicShelfRenderer", list, trackLikes = true))
+        return sections(j).filter { it.list && it.items.any { song -> song.playlistEntryId.isNotBlank() } }
     }
 
     // Системные страницы («Мне нравится», история, медиатека и т. п.) остаются в аккаунте.
@@ -537,10 +580,10 @@ object Music {
         val subtitle = if (duration.contains(':') && !sub.endsWith(duration)) {
             listOf(sub, duration).filter(String::isNotBlank).joinToString(" • ")
         } else sub
-        if (vid != null && (!unavailable || title.isNotBlank())) {
+        if (vid != null && (!unavailable || title.isNotBlank() || MusicPlayback.videoId.matches(source.orEmpty()))) {
             val liked = !unavailable && trackLikes && find(r.optJSONObject("menu"), "likeButtonRenderer")?.optString("likeStatus") == "LIKE"
             if (liked) Likes.seen(vid, true)
-            return MusicItem(MusicItem.Type.SONG, vid, title, subtitle, th, liked = liked,
+            return MusicItem(MusicItem.Type.SONG, vid, title.ifBlank { source.orEmpty() }, subtitle, th, liked = liked,
                 videoType = videoType(watch), unavailableId = if (unavailable) source.orEmpty() else "",
                 playlistEntryId = entry?.optString("playlistSetVideoId").orEmpty())
         }

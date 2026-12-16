@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="copy_title">Копия</string>
+    <string name="copy_only">Только в копии</string>
+    <string name="copy_target">%1$s · только в копию</string>
+    <string name="copy_offer">Сохранить песню только в копии на этом устройстве? YT Lite не будет автоматически отправлять её в YouTube Music.</string>
+    <string name="copy_keep">Сохранить на устройстве</string>
+    <string name="copy_saved_local">Песня добавлена только в копию «%1$s»</string>
+    <string name="copy_failed">YouTube принял запрос, но записать копию не удалось.</string>
+    <string name="copy_saved">YouTube принял запрос. Песня сохранена в копии «%1$s».</string>
+    <string name="copy_explanation">При открытии YT Lite сверяет список с YouTube Music. Песни с пометкой «Только в копии» могли быть скрыты или удалены в другом приложении. Без связи так отмечается весь список. Для прослушивания без интернета скачайте музыку отдельно.</string>
+    <string name="copy_delete">Удалить копию</string>
+    <string name="copy_remove">Убрать песню</string>
+    <string name="copy_delete_prompt">Удалить копию списка, включая песни, сохранённые только на этом устройстве? Плейлист YouTube Music и скачанное аудио останутся.</string>
+    <string name="copy_remove_prompt">Убрать все вхождения песни из копии? Плейлист YouTube Music и скачанное аудио останутся. Если YouTube снова покажет песню, она вернётся в список.</string>
+</resources>

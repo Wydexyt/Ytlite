@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="copy_title">Local copy</string>
+    <string name="copy_only">Local copy only</string>
+    <string name="copy_target">%1$s · local copy only</string>
+    <string name="copy_offer">Keep this song only in the copy on this device? YT Lite will not send it to YouTube Music automatically.</string>
+    <string name="copy_keep">Keep on device</string>
+    <string name="copy_saved_local">Saved only in the local copy of “%1$s”</string>
+    <string name="copy_failed">YouTube accepted the request, but the local copy could not be saved.</string>
+    <string name="copy_saved">YouTube accepted the request. Saved in the local copy of “%1$s”.</string>
+    <string name="copy_explanation">YT Lite refreshes the list when you open it. Songs marked “Local copy only” may be hidden or removed in another app. Offline, all songs have this label. Download the audio separately to listen offline.</string>
+    <string name="copy_delete">Delete copy</string>
+    <string name="copy_remove">Remove song</string>
+    <string name="copy_delete_prompt">Delete this copy, including songs kept only on this device? Your YouTube Music playlist and downloaded audio will stay.</string>
+    <string name="copy_remove_prompt">Remove all occurrences from this copy? Your YouTube Music playlist and downloaded audio will stay. The song will return if YouTube lists it again.</string>
+</resources>

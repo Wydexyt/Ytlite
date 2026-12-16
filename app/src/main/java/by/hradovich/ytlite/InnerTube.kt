@@ -95,7 +95,7 @@ object InnerTube {
         ?: (runCatching { YoutubeParsingHelper.getClientVersion() }.getOrNull() ?: FALLBACK_VERSION)
             .also { version = it }
 
-    private fun post(endpoint: String, body: JSONObject, guestSearch: Boolean = false): JSONObject {
+    private fun post(endpoint: String, body: JSONObject, guestSearch: Boolean = false, accountId: String? = null): JSONObject {
         require(!guestSearch || endpoint == "search")
         val ver = clientVersion()
         body.put(
@@ -113,11 +113,18 @@ object InnerTube {
             .header("User-Agent", Net.UA)
             .header("X-Youtube-Client-Name", "1")
             .header("X-Youtube-Client-Version", ver)
-        if (!guestSearch) Auth.headers().forEach { (k, v) -> rb.header(k, v) }
+        val requestAccount = if (guestSearch) null else synchronized(Auth) {
+            val id = Auth.active?.id
+            if (accountId != null && (id != accountId || !Auth.loggedIn)) throw IOException()
+            Auth.headers().forEach { (k, v) -> rb.header(k, v) }
+            id
+        }
         val call = Net.http.newCall(rb.build())
         if (guestSearch) call.timeout().timeout(6, java.util.concurrent.TimeUnit.SECONDS)
         call.execute().use { r ->
-            if (!guestSearch) Auth.merge(r.headers("Set-Cookie"))
+            if (!guestSearch) synchronized(Auth) {
+                if (requestAccount == Auth.active?.id) Auth.merge(r.headers("Set-Cookie"))
+            }
             if (!r.isSuccessful) throw IOException(Lang.str(R.string.err_http, r.code))
             return JSONObject(r.body?.string().orEmpty())
         }
@@ -454,19 +461,30 @@ object InnerTube {
         return PlaylistInfo(id, title, meta, editable, parse(j))
     }
 
-    private fun editPlaylist(playlistId: String, action: JSONObject) {
-        val j = post("browse/edit_playlist", JSONObject().put("playlistId", playlistId).put("actions", JSONArray().put(action)))
-        if (j.optString("status").let { it.isNotEmpty() && it != "STATUS_SUCCEEDED" }) throw IOException(j.optString("status"))
+    private fun editPlaylist(playlistId: String, action: JSONObject, accountId: String? = null) {
+        val j = post("browse/edit_playlist", JSONObject().put("playlistId", playlistId).put("actions", JSONArray().put(action)),
+            accountId = accountId)
+        MusicPlaylists.checked(j)
+        if (accountId != null && j.optString("status") != "STATUS_SUCCEEDED") throw IOException("Playlist edit not confirmed")
     }
 
     fun addToPlaylist(playlistId: String, videoId: String) =
         editPlaylist(playlistId, JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", videoId))
 
-    fun removeFromPlaylist(playlistId: String, videoId: String) =
-        editPlaylist(playlistId, JSONObject().put("action", "ACTION_REMOVE_VIDEO_BY_VIDEO_ID").put("removedVideoId", videoId))
+    fun removeFromPlaylist(playlistId: String, videoId: String) {
+        val owner = Auth.active?.id ?: throw IOException()
+        editPlaylist(playlistId, JSONObject().put("action", "ACTION_REMOVE_VIDEO_BY_VIDEO_ID").put("removedVideoId", videoId), owner)
+        if (PlaylistCopyStore.supports(playlistId)) PlaylistCopyStore.forAccount(owner).discard(playlistId, videoId)
+    }
 
     /** Свои плейлисты для «Сохранить в плейлист»: id, название, есть ли там уже это видео. */
-    fun playlistsFor(videoId: String): List<Triple<String, String, Boolean>> {
+    fun playlistsFor(videoId: String, accountId: String? = null): List<Triple<String, String, Boolean>> {
+        val response = post("playlist/get_add_to_playlist", JSONObject().put("videoIds", JSONArray().put(videoId)),
+            accountId = accountId)
+        return playlistOptions(response)
+    }
+
+    internal fun playlistOptions(response: JSONObject): List<Triple<String, String, Boolean>> {
         val out = ArrayList<Triple<String, String, Boolean>>()
         fun walk(n: Any?) {
             when (n) {
@@ -480,7 +498,7 @@ object InnerTube {
                 is JSONArray -> for (i in 0 until n.length()) walk(n.opt(i))
             }
         }
-        walk(post("playlist/get_add_to_playlist", JSONObject().put("videoIds", JSONArray().put(videoId))))
+        walk(MusicPlaylists.checked(response))
         return out
     }
 

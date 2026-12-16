@@ -17,7 +17,7 @@ class DownloadsPage(private val act: MainActivity, parent: ViewGroup, private va
     private val action = view.findViewById<TextView>(R.id.musicYouTube)
     private val message = view.findViewById<TextView>(R.id.message)
     private val progress = view.findViewById<View>(R.id.progress)
-    private val adapter = MusicSectionsAdapter(act, ::open, ::remove)
+    private val adapter = MusicSectionsAdapter(act, ::open, ::menu)
     private val owner = OfflineMusic.owner
     private var generation = 0
     private var tracks = emptyList<QItem>()
@@ -114,6 +114,21 @@ class DownloadsPage(private val act: MainActivity, parent: ViewGroup, private va
         Queue.history.clear()
         Queue.history.addAll(tracks.subList(maxOf(0, index - 99), index))
         MusicNav.playTracks(act, tracks, index)
+    }
+
+    private fun menu(anchor: View, item: MusicItem) {
+        if (item.type != MusicItem.Type.SONG) return remove(item)
+        android.widget.PopupMenu(act, anchor).apply {
+            menu.add(R.string.save_to_playlist).setOnMenuItemClickListener {
+                MusicPlaylistDialog.show(act, item.toQueue())
+                true
+            }
+            menu.add(R.string.offline_delete).setOnMenuItemClickListener {
+                remove(item)
+                true
+            }
+            show()
+        }
     }
 
     private fun remove(item: MusicItem) {
