@@ -106,7 +106,8 @@ object Streams {
             val cause = e.cause ?: e
             val other = if (music && MusicFallback.eligible(cause)) backup(key, entry, skip, active) else null
             if (other == null) {
-                cache.remove(key, entry)
+                // Отменённая подготовка не должна сбросить общий запрос уже выбранной песни.
+                if (active()) cache.remove(key, entry)
                 if (music && cause is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException)
                     throw MusicVerificationRequired()
                 throw (cause as? Exception) ?: e

@@ -189,7 +189,7 @@ internal class MusicFallback(val servers: List<AudioServer>) {
         }
     }
 
-    /** Вызов только для явно выбранной записи или текущего элемента очереди. */
+    /** Для выбранной записи или подготовки ближайшего трека очереди. */
     fun resolve(id: String, client: OkHttpClient? = null, skip: AudioServer? = null,
                 active: () -> Boolean = { true }): Resolved? {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
