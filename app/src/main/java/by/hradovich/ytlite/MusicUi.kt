@@ -44,7 +44,7 @@ object MusicNav {
                         onPlaylist?.invoke()
                     } else playSong(act, song.toQueue(), song.playlistId)
                 }
-                if (item.playable || item.queueId?.let { OfflineMusic.store().audio(it) } != null) start(item)
+                if (item.playable || item.queueId?.let { OfflineMusic.local(it) } != null) start(item)
                 else retry(act, item, ::start)
             }
             MusicItem.Type.MIX -> playMix(act, item.playlistId ?: item.id, null)

@@ -37,6 +37,22 @@ internal object MusicTransport {
     fun audioSize(r: Resolved, uri: Uri) =
         r.remote?.size ?: r.audio?.size ?: uri.getQueryParameter("clen")?.toLongOrNull()?.takeIf { it > 0 }
 
+    fun cachePlayback(factory: DataSource.Factory, id: String, r: Resolved, owner: String): DataSource.Factory {
+        val audio = r.audio ?: return factory
+        if (audio.mpd?.contains("<SegmentTemplate") == true || r.live.isNotEmpty()) return factory
+        val uri = Uri.parse(audio.url)
+        val size = audioSize(r, uri) ?: return factory
+        val capture by lazy {
+            if (owner != OfflineMusic.owner) null else OfflineMusic.cache(owner).begin(id, size) {
+                owner == OfflineMusic.owner && r.currentAccount() && OfflineMusic.store(owner).audio(id) == null
+            }
+        }
+        return DataSource.Factory {
+            val upstream = factory.createDataSource()
+            capture?.let { RecordingSource(upstream, uri, it) } ?: upstream
+        }
+    }
+
     /** Запросы к googlevideo в том виде, в каком их ждёт YouTube (как в NewPipe). */
     private fun youtubeSpec(spec: DataSpec): DataSpec {
         val uri = spec.uri
@@ -67,5 +83,28 @@ internal object MusicTransport {
             .setHttpBody(POST_BODY)
             .setHttpRequestHeaders(headers)
             .build()
+    }
+}
+
+/** Видит логические позиции до преобразования Range и получает также подготовленное начало песни. */
+@UnstableApi
+private class RecordingSource(
+    private val upstream: DataSource, private val uri: Uri, private val target: MusicAudioCache.Capture,
+) : DataSource by upstream {
+    private var position = -1L
+    override fun open(dataSpec: DataSpec): Long {
+        position = if (dataSpec.uri == uri) dataSpec.position else -1L
+        return upstream.open(dataSpec)
+    }
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val n = upstream.read(buffer, offset, length)
+        if (position >= 0 && n > 0) {
+            target.record(position, buffer, offset, n)
+            position += n
+        }
+        return n
+    }
+    override fun close() {
+        try { upstream.close() } finally { target.close() }
     }
 }

@@ -20,4 +20,15 @@
     <string name="offline_remove_song">Удалить файл с устройства? Он также исчезнет из скачанных плейлистов. В YouTube Music трек останется.</string>
     <string name="offline_remove_list">Удалить скачанный список? Треки, скачанные отдельно или в других плейлистах, останутся.</string>
     <string name="offline_interrupted">Не удалось продолжить песню. Нажмите ▶ для повтора или переключите трек.</string>
+    <string name="offline_wait">Резерв временно недоступен. Повтор через %1$d с.</string>
+    <string name="offline_pause">Резерв временно недоступен. Нажмите «Докачать» через %1$d с.</string>
+    <string name="offline_space">Недостаточно места на устройстве.</string>
+    <string name="offline_check">Не удалось проверить аудиофайл.</string>
+    <string name="offline_source">Не удалось получить аудио. Подробности в журнале ошибок.</string>
+    <string name="offline_used">Загрузки · %1$s</string>
+    <string name="audio_cache_size">Кэш музыки · %1$s / %2$s  ›</string>
+    <string name="audio_cache_title">Кэш прослушанных песен</string>
+    <string name="audio_cache_off">Выключен</string>
+    <string name="audio_cache_clear">Очистить кэш</string>
+    <string name="audio_cache_confirm">Удалить временно сохранённую музыку? Скачанные треки и плейлисты останутся.</string>
 </resources>

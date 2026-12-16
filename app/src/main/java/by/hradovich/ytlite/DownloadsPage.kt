@@ -14,6 +14,7 @@ class DownloadsPage(private val act: MainActivity, parent: ViewGroup, private va
     override val view = LayoutInflater.from(act).inflate(R.layout.page_channel, parent, false) as LinearLayout
     private val title = view.findViewById<TextView>(R.id.topTitle)
     private val status = TextView(act)
+    private val cacheButton = TextView(act)
     private val action = view.findViewById<TextView>(R.id.musicYouTube)
     private val message = view.findViewById<TextView>(R.id.message)
     private val progress = view.findViewById<View>(R.id.progress)
@@ -35,6 +36,14 @@ class DownloadsPage(private val act: MainActivity, parent: ViewGroup, private va
         status.setTextColor(act.getColor(R.color.sub))
         status.visibility = View.GONE
         view.addView(status, 1)
+        if (key == null) {
+            cacheButton.setPadding(pad, pad / 2, pad, pad / 2)
+            cacheButton.minimumHeight = pad * 3
+            cacheButton.gravity = android.view.Gravity.CENTER_VERTICAL
+            cacheButton.setTextColor(act.getColor(R.color.link))
+            cacheButton.setOnClickListener { configureCache() }
+            view.addView(cacheButton, 2)
+        }
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 OfflineMusic.listen(listener)
@@ -53,11 +62,33 @@ class DownloadsPage(private val act: MainActivity, parent: ViewGroup, private va
         val store = OfflineMusic.store(owner)
         Net.io.execute {
             val state = store.snapshot()
+            val cache = OfflineMusic.cache(owner)
+            val cached = if (key == null) cache.bytes() else 0L
             act.runOnUiThread {
                 if (token != generation || owner != OfflineMusic.owner || !view.isAttachedToWindow) return@runOnUiThread
+                cacheButton.text = act.getString(R.string.audio_cache_size, Formatter.formatShortFileSize(act, cached),
+                    limitLabel(cache.limit))
                 render(state)
             }
         }
+    }
+
+    private fun limitLabel(limit: Long) = if (limit == 0L) act.getString(R.string.audio_cache_off)
+        else Formatter.formatShortFileSize(act, limit)
+
+    private fun configureCache() {
+        val cache = OfflineMusic.cache(owner)
+        val limits = listOf(0L, 512L, 1024L, 2048L, 5120L).map { it * 1024 * 1024 }
+        android.app.AlertDialog.Builder(act).setTitle(R.string.audio_cache_title)
+            .setSingleChoiceItems(limits.map(::limitLabel).toTypedArray(), limits.indexOf(cache.limit)) { dialog, index ->
+                dialog.dismiss()
+                OfflineMusic.configureCache(owner, limits[index])
+            }
+            .setNeutralButton(R.string.audio_cache_clear) { _, _ ->
+                android.app.AlertDialog.Builder(act).setMessage(R.string.audio_cache_confirm)
+                    .setPositiveButton(R.string.audio_cache_clear) { _, _ -> OfflineMusic.configureCache(owner, cache.limit, true) }
+                    .setNegativeButton(R.string.cancel, null).show()
+            }.setNegativeButton(R.string.cancel, null).show()
     }
 
     private fun render(state: OfflineSnapshot) {
@@ -83,9 +114,10 @@ class DownloadsPage(private val act: MainActivity, parent: ViewGroup, private va
         status.text = when {
             OfflineMusic.busy -> OfflineMusic.progress
             current != null -> act.getString(R.string.offline_count, tracks.size, current.original.total)
-            else -> Formatter.formatFileSize(act, state.bytes)
+            else -> listOfNotNull(OfflineMusic.summary, act.getString(R.string.offline_used, Formatter.formatFileSize(act, state.bytes)))
+                .joinToString("\n")
         }
-        status.visibility = if (state.sets.isNotEmpty() || OfflineMusic.busy) View.VISIBLE else View.GONE
+        status.visibility = if (state.sets.isNotEmpty() || OfflineMusic.busy || OfflineMusic.summary != null) View.VISIBLE else View.GONE
         action.visibility = View.VISIBLE
         when {
             OfflineMusic.busy -> {

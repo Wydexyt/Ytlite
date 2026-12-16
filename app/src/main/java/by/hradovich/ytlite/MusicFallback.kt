@@ -123,7 +123,9 @@ internal data class AudioServer(val base: HttpUrl, val piped: Boolean) {
 }
 
 internal class RemoteAudio(val server: AudioServer, private val http: OkHttpClient, val validUntil: Long,
-                           val size: Long, private val renew: () -> HttpUrl?) {
+                           val size: Long, val itag: String,
+                           private val lower: ((() -> Boolean) -> Resolved?)?, private val renew: () -> HttpUrl?) {
+    fun lowerBitrate(active: () -> Boolean) = lower?.invoke(active)
     fun playbackClient(active: () -> Boolean) = server.mediaClient(http, size) {
         if (active()) renew()?.takeIf { active() } else null
     }
@@ -167,6 +169,9 @@ internal class MusicFallback(val servers: List<AudioServer>) {
     }
 
     private val cooldown = java.util.concurrent.ConcurrentHashMap<AudioServer, Long>()
+    /** Очередь загрузок ждёт, только когда пауза действует для всех настроенных источников. */
+    fun retryIn(now: Long = System.currentTimeMillis()): Long =
+        servers.minOfOrNull { ((cooldown[it] ?: 0L) - now).coerceAtLeast(0L) } ?: 0L
     @Volatile private var lastSuccess: AudioServer? = null
 
     private fun metadata(server: AudioServer, id: String, http: OkHttpClient, limit: Long): JSONObject? {
@@ -191,10 +196,14 @@ internal class MusicFallback(val servers: List<AudioServer>) {
 
     /** Для выбранной записи или подготовки ближайшего трека очереди. */
     fun resolve(id: String, client: OkHttpClient? = null, skip: AudioServer? = null,
-                active: () -> Boolean = { true }): Resolved? {
+                active: () -> Boolean = { true }): Resolved? = resolveFormat(id, client, skip, null, active)
+
+    private fun resolveFormat(id: String, client: OkHttpClient?, skip: AudioServer?, lowerOn: AudioServer?,
+                              active: () -> Boolean): Resolved? {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
         val http = (client ?: direct).newBuilder().followRedirects(false).retryOnConnectionFailure(false).build()
-        val available = servers.filter { it != skip && (cooldown[it] ?: 0L) <= System.currentTimeMillis() }
+        val available = servers.filter { it != skip && (lowerOn == null || it == lowerOn) &&
+            (cooldown[it] ?: 0L) <= System.currentTimeMillis() }
             .sortedByDescending { it == lastSuccess }
         for ((index, server) in available.withIndex()) {
             if (!active() || System.nanoTime() >= end) break
@@ -206,7 +215,7 @@ internal class MusicFallback(val servers: List<AudioServer>) {
             }
             try {
                 val json = metadata(server, id, http, limit) ?: return null
-                val (url, itag) = server.format(id, json) ?: continue
+                val (url, itag) = server.format(id, json, if (lowerOn != null) "139" else null) ?: continue
                 if (!active()) return null
                 val media = server.mediaClient(http)
                 val request = Request.Builder().url(url).header("Range", "bytes=0-4095").build()
@@ -215,7 +224,11 @@ internal class MusicFallback(val servers: List<AudioServer>) {
                     val size = probeSize(r) ?: throw IOException()
                     val now = System.currentTimeMillis()
                     val expiry = minOf(deadline(url, now), deadline(r.request.url, now))
-                    RemoteAudio(server, http, expiry, size) renew@{
+                    val lower: ((() -> Boolean) -> Resolved?)? =
+                        if (itag == "140" && server.format(id, json, "139") != null)
+                            { alive -> resolveFormat(id, http, null, server, alive) }
+                        else null
+                    RemoteAudio(server, http, expiry, size, itag, lower) renew@{
                         if ((cooldown[server] ?: 0L) > System.currentTimeMillis()) return@renew null
                         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(6)
                         val updated = metadata(server, id, http, until) ?: return@renew null

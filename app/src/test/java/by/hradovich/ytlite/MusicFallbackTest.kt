@@ -250,6 +250,40 @@ class MusicFallbackTest {
     }
 
     @Test
+    fun smallerDownloadKeepsSameVideoAndCannotSwitchBackOrLoop() {
+        val config = MusicFallback(listOf(primary))
+        val paths = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor {
+            val request = it.request()
+            paths += request.url.encodedPath
+            if (request.url == primary.api(id)) metadata(request) else audio(request)
+        }.build()
+        val normal = requireNotNull(config.resolve(id, client)?.remote)
+        assertEquals("140", normal.itag)
+        assertNull(normal.lowerBitrate { false })
+        val alt = requireNotNull(normal.lowerBitrate { true }?.remote)
+        assertEquals("139", alt.itag)
+        assertNull(alt.lowerBitrate { true })
+        assertEquals(listOf("/api/v1/videos/$id", "/videoplayback", "/api/v1/videos/$id", "/low"), paths)
+    }
+
+    @Test
+    fun downloadQueueCanWaitForServerWithoutIgnoringRetryAfter() {
+        val config = MusicFallback(listOf(primary))
+        val client = OkHttpClient.Builder().addInterceptor {
+            response(it.request(), 429).header("Retry-After", "90").build()
+        }.build()
+        assertEquals(0L,config.retryIn())
+        assertNull(config.resolve(id,client))
+        assertTrue(config.retryIn() in 80000L..90000L)
+        assertEquals(0L,config.retryIn(System.currentTimeMillis() + 91000))
+        assertEquals(0L,MusicFallback(emptyList()).retryIn())
+        val two = MusicFallback(listOf(primary,secondary))
+        assertNull(two.resolve(id,client))
+        assertEquals(0L,two.retryIn())
+    }
+
+    @Test
     fun expiryIsConservative() {
         val now = 1_800_000_000_000L
         fun ttl(seconds: Long) = MusicFallback.deadline(

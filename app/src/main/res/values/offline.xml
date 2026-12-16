@@ -20,4 +20,15 @@
     <string name="offline_remove_song">Remove the file from this device and all offline playlists? The song stays in YouTube Music.</string>
     <string name="offline_remove_list">Remove this download? Tracks saved separately or in other playlists will stay.</string>
     <string name="offline_interrupted">Playback interrupted. Press ▶ to retry or skip to the next song.</string>
+    <string name="offline_wait">Backup unavailable. Retrying in %1$d s.</string>
+    <string name="offline_pause">Backup unavailable. Tap Resume in %1$d s.</string>
+    <string name="offline_space">Not enough space on this device.</string>
+    <string name="offline_check">Could not verify the audio file.</string>
+    <string name="offline_source">Could not retrieve audio. See the error log for details.</string>
+    <string name="offline_used">Downloads · %1$s</string>
+    <string name="audio_cache_size">Music cache · %1$s / %2$s  ›</string>
+    <string name="audio_cache_title">Cache for played songs</string>
+    <string name="audio_cache_off">Off</string>
+    <string name="audio_cache_clear">Clear cache</string>
+    <string name="audio_cache_confirm">Clear temporarily cached music? Downloaded songs and playlists will stay.</string>
 </resources>

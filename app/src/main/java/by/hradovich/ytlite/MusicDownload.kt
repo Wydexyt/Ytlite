@@ -1,7 +1,5 @@
 package by.hradovich.ytlite
 
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
@@ -27,9 +25,8 @@ internal fun copySong(total: Long, out: OutputStream, active: () -> Boolean,
         val size = minOf(256L * 1024, total - start).toInt()
         val data = range(start, size)
         if (data.size != size) throw EOFException()
-        if (start == 0L && String(data, 4, 4, Charsets.US_ASCII) != "ftyp" &&
-            !data.copyOfRange(0, 4).contentEquals(byteArrayOf(0x1a, 0x45, 0xdf.toByte(), 0xa3.toByte())))
-            throw IOException("Invalid container")
+        if (start == 0L && !audioHeader(data)) throw IOException("Invalid container")
+        if (start > 0 && audioHeader(data)) throw IOException("Repeated audio header")
         out.write(data)
         start += size
     }
@@ -43,29 +40,35 @@ internal object MusicDownload {
         if (store.audio(q.id) != null) return
         val initial = Streams.get(q.id, true, active = active)
         store.saveTrack(q.id) { file ->
+            var source = initial
             try {
-                transfer(initial, file, active)
-            } catch (e: HttpDataSource.InvalidResponseCodeException) {
-                if (!active() || e.responseCode !in setOf(403, 404, 410)) throw e
-                val backup = Streams.afterCdnFailure(q.id, initial, active) ?: run {
-                    Streams.discardRemote(q.id, initial.remote ?: throw e)
-                    Streams.get(q.id, true, active = active)
+                try {
+                    transferWithAlternate(source, file, active)
+                } catch (e: IOException) {
+                    val code = (e as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                    if (!active() || !Net.online() || e.message == "Storage full" ||
+                        (code != null && code !in setOf(403, 404, 410) && code !in 500..599)) throw e
+                    source = Streams.afterCdnFailure(q.id, initial, active) ?: run {
+                        val failed = initial.remote ?: throw e
+                        Streams.discardRemote(q.id, failed)
+                        Streams.get(q.id, true, active = active)
+                    }
+                    // При смене источника байты и формат могут измениться.
+                    transferWithAlternate(source, file, active)
                 }
-                // Новый источник может использовать другой формат. Перезаписываем временный файл.
-                transfer(backup, file, active)
-            }
-            val extractor = MediaExtractor()
-            try {
-                extractor.setDataSource(file.absolutePath)
-                if (extractor.trackCount != 1 ||
-                    extractor.getTrackFormat(0).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") != true)
-                    throw IOException("Not an audio file")
-                extractor.selectTrack(0)
-                if (extractor.sampleTime < 0) throw IOException("No audio samples")
-            } finally {
-                extractor.release()
+            } catch (e: IOException) {
+                if (e.message == "Storage full") throw e
+                source.remote?.let { Streams.discardRemote(q.id, it) }
+                val via = source.remote?.let { if (it.server.piped) "Piped" else "Invidious" } ?: "YouTube"
+                throw DownloadIssue("transfer $via bytes=${file.length()} ${describe(e)}")
             }
             if (!active()) throw CancellationException()
+            try {
+                MusicFileCheck.check(file)
+            } catch (e: Exception) {
+                throw DownloadIssue("check bytes=${file.length()} ${describe(e)}")
+            }
+            if (!active() || !source.currentAccount()) throw CancellationException()
         }
         val cover = q.thumb ?: return
         if (!active() || !cover.startsWith("https://")) return
@@ -79,6 +82,35 @@ internal object MusicDownload {
         }
     }
 
+    /** Не записываем подписанные URL, Cookie, названия треков или текст ответа. */
+    class DownloadIssue(detail: String) : IOException(detail)
+
+    /** После отказа на середине файла и обновления ссылки доступна вторая AAC-дорожка того же ID.
+     * Данные разных дорожек не склеиваются. Обычное воспроизведение остаётся на исходном качестве. */
+    fun transferWithAlternate(r: Resolved, file: File, active: () -> Boolean) {
+        try {
+            transfer(r, file, active)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            if (e.responseCode != 403 || e.dataSpec.position <= 0 || !active() || !r.currentAccount()) throw e
+            val alt = r.remote?.lowerBitrate { active() && r.currentAccount() } ?: throw e
+            alt.musicRoute = r.musicRoute
+            alt.musicAccountId = r.musicAccountId
+            alt.fallback = r.fallback
+            transfer(alt, file, active)
+        }
+    }
+
+    fun describe(e: Throwable): String = when (e) {
+        is DownloadIssue -> e.message.orEmpty()
+        is MusicVerificationRequired -> "LOGIN_REQUIRED"
+        is MusicUnavailable -> "UNAVAILABLE"
+        is HttpDataSource.InvalidResponseCodeException -> "HTTP ${e.responseCode} position=${e.dataSpec.position}"
+        is EOFException -> "incomplete range"
+        else -> e.message?.takeIf { it in setOf("Missing length", "Storage full", "No separate audio",
+            "Live or segmented source", "Invalid container", "Repeated audio header", "No playable audio sample") }
+            ?: e.javaClass.simpleName
+    }
+
     private fun transfer(r: Resolved, file: File, active: () -> Boolean) {
         val audio = r.audio ?: throw IOException("No separate audio")
         if (r.live.isNotEmpty() || audio.mpd?.contains("<SegmentTemplate") == true)
@@ -89,7 +121,7 @@ internal object MusicDownload {
         val source = MusicTransport.musicFactory(r).createDataSource()
         val valid = { active() && r.currentAccount() }
         file.outputStream().use { out ->
-            copySong(total, out, valid) { offset, size ->
+            fun readRange(offset: Long, size: Int): ByteArray {
                 val spec = DataSpec.Builder().setUri(uri).setPosition(offset).setLength(size.toLong()).build()
                 try {
                     source.open(spec)
@@ -101,9 +133,17 @@ internal object MusicDownload {
                         if (n <= 0) throw EOFException()
                         count += n
                     }
-                    block
+                    return block
                 } finally {
                     source.close()
+                }
+            }
+            copySong(total, out, valid) { offset, size ->
+                try {
+                    readRange(offset, size)
+                } catch (e: IOException) {
+                    if (!valid() || e is HttpDataSource.InvalidResponseCodeException) throw e
+                    readRange(offset, size)
                 }
             }
             out.fd.sync()

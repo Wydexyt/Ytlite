@@ -525,7 +525,7 @@ class PlaybackService : MediaLibraryService() {
     private fun localAudio(id: String): Resolved? {
         val owner = OfflineMusic.owner
         val store = OfflineMusic.store(owner)
-        val file = store.audio(id) ?: return null
+        val file = OfflineMusic.local(id, owner, touch = true) ?: return null
         return Resolved(emptyList(), Src(Uri.fromFile(file).toString(), null), "", "", store.art(id))
             .apply { localOwner = owner }
     }
@@ -568,7 +568,15 @@ class PlaybackService : MediaLibraryService() {
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
             // Ссылка привязана к выходному IP. Берём соединение, которым получали именно эту ссылку.
             val r = source(mediaItem) ?: throw IllegalStateException("not prepared")
-            if (r.localOwner != null) return build(requireNotNull(r.audio), mediaItem, FileDataSource.Factory())
+            r.localOwner?.let { owner ->
+                // Пока трек играет, его могли перенести из кэша в постоянные загрузки.
+                val local = androidx.media3.datasource.ResolvingDataSource.Factory(FileDataSource.Factory()) { spec ->
+                    val file = OfflineMusic.local(mediaItem.mediaId, owner)
+                    if (owner != OfflineMusic.owner || file == null) throw java.io.IOException("No offline copy")
+                    spec.withUri(Uri.fromFile(file))
+                }
+                return build(requireNotNull(r.audio), mediaItem, local)
+            }
             if (isMusic(mediaItem) && r.audio != null && r.live.isEmpty()) {
                 val upstream = musicFactory(r)
                 val start = nextAudio.take(mediaItem.mediaId, Queue.musicSession, r)
@@ -577,7 +585,7 @@ class PlaybackService : MediaLibraryService() {
                     val total = audioSize(r, uri)
                     DataSource.Factory { PrefixDataSource(upstream.createDataSource(), uri, start, total) }
                 }
-                return build(r.audio, mediaItem, factory)
+                return build(r.audio, mediaItem, MusicTransport.cachePlayback(factory, mediaItem.mediaId, r, OfflineMusic.owner))
             }
             val routed = if (isMusic(mediaItem)) r.musicRoute?.let { OkHttpDataSource.Factory(it.client) } else null
             when (mediaItem.localConfiguration?.mimeType) {
@@ -877,7 +885,7 @@ class PlaybackService : MediaLibraryService() {
         if (requests.pending) return@Runnable
         val next = Queue.items.firstOrNull()
         if (next == null || sleepAtEnd || player.repeatMode == Player.REPEAT_MODE_ONE ||
-            (next.music && (next.offline || OfflineMusic.store().audio(next.id) != null || !Net.online()))) {
+            (next.music && (next.offline || OfflineMusic.local(next.id) != null || !Net.online()))) {
             nextAudio.clear()
         } else if (currentIsMusic && next.music) {
             nextAudio.schedule(next.id, Queue.musicSession, player.isPlaying)
@@ -1030,7 +1038,7 @@ class PlaybackService : MediaLibraryService() {
      */
     fun playNext(fromUser: Boolean) {
         val head = Queue.items.firstOrNull()
-        if (head != null && head.music && !head.offline && !Net.online() && OfflineMusic.store().audio(head.id) == null) {
+        if (head != null && head.music && !head.offline && !Net.online() && OfflineMusic.local(head.id) == null) {
             Toast.makeText(this, R.string.offline_interrupted, Toast.LENGTH_SHORT).show()
             return
         }

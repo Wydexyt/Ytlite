@@ -21,6 +21,26 @@ internal object OfflineMusic {
     fun store(account: String = owner) = OfflineStore(File(App.instance.filesDir,
         "offline/" + UUID.nameUUIDFromBytes(account.toByteArray())))
 
+    private val caches = java.util.concurrent.ConcurrentHashMap<String, MusicAudioCache>()
+    private val settings get() = App.instance.getSharedPreferences("music_cache", Context.MODE_PRIVATE)
+    fun cache(account: String = owner) = caches.getOrPut(account) {
+        MusicAudioCache(File(App.instance.cacheDir, "music_audio/" + UUID.nameUUIDFromBytes(account.toByteArray())),
+            settings.getLong(account, 1024L * 1024 * 1024))
+    }
+
+    fun local(id: String, account: String = owner, touch: Boolean = false) =
+        store(account).audio(id) ?: cache(account).audio(id, touch)
+
+    fun configureCache(account: String, bytes: Long, clear: Boolean = false) {
+        if (owner != account) return
+        val cache = cache(account)
+        Net.io.execute {
+            cache.configure(bytes, clear)
+            settings.edit().putLong(account, bytes).apply()
+            main.post { changed() }
+        }
+    }
+
     private val listeners = mutableSetOf<() -> Unit>()
     val worker = Executors.newSingleThreadExecutor()
     val main = Handler(Looper.getMainLooper())
@@ -28,6 +48,8 @@ internal object OfflineMusic {
     val busy get() = jobs.isNotEmpty()
     var progress: String = ""
         private set
+    private var lastResult: Pair<String, String>? = null
+    val summary get() = lastResult?.takeIf { it.first == owner }?.second
 
     class Job(val owner: String, val title: String, val load: (() -> Boolean) -> OfflineSet) {
         @Volatile var cancelled = false
@@ -49,6 +71,7 @@ internal object OfflineMusic {
             return
         }
         jobs[key] = Job(owner, title, load)
+        lastResult = null
         try {
             act.startForegroundService(Intent(act, MusicDownloadService::class.java).putExtra("key", key))
             if (progress.isBlank()) progress = act.getString(R.string.offline_preparing, title)
@@ -67,9 +90,10 @@ internal object OfflineMusic {
         changed()
     }
 
-    fun finish(key: String, job: Job) {
+    fun finish(key: String, job: Job, result: String) {
         if (jobs[key] !== job) return
         jobs.remove(key)
+        if (job.active()) lastResult = job.owner to result
         if (!busy) progress = ""
         changed()
     }
@@ -87,6 +111,7 @@ internal object OfflineMusic {
             return
         }
         val store = store()
+        lastResult = null
         worker.execute {
             val result = runCatching { store.remove(key) }
             main.post {
@@ -142,14 +167,16 @@ class MusicDownloadService : Service() {
             return START_NOT_STICKY
         }
         OfflineMusic.worker.execute {
-            val result = runCatching { download(job) }
+            val result = runCatching { download(job) }.getOrElse {
+                if (job.active()) ErrorLog.log("Подготовка загрузки", IOException(MusicDownload.describe(it)))
+                Lang.str(R.string.offline_failed)
+            }
             OfflineMusic.main.post {
                 if (stopped) return@post
                 if (job.active()) {
-                    val text = result.getOrElse { Lang.str(R.string.offline_failed) }
-                    Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, result, Toast.LENGTH_LONG).show()
                 }
-                OfflineMusic.finish(key, job)
+                OfflineMusic.finish(key, job, result)
                 stopSelfResult(startId)
             }
         }
@@ -164,27 +191,64 @@ class MusicDownloadService : Service() {
         store.save(set)
         store.clean()
         val unique = set.rows.distinctBy { it.id }
-        for ((index, song) in unique.withIndex()) {
+        val cache = OfflineMusic.cache(job.owner)
+        // Сначала закрепляем все готовые записи. Доступность сети и порядок плейлиста не влияют на них.
+        for (song in unique) {
             if (!job.active()) break
-            if (store.audio(song.id) != null) continue
-            if (!Net.online()) break
-            val label = Lang.str(R.string.offline_progress, index + 1, unique.size, song.title)
+            cache.pin(song.id, store)
+        }
+        fun progress(label: String, index: Int) {
             OfflineMusic.main.post {
                 if (stopped || !job.active()) return@post
                 OfflineMusic.update(job, label)
                 getSystemService(NotificationManager::class.java).notify(notificationId, notification(label, index, unique.size))
             }
-            try {
-                MusicDownload.save(store, song, job::active)
-            } catch (e: Exception) {
-                if (!job.active()) break
-                // Исключения сетевой библиотеки могут содержать подписанные URL.
-                ErrorLog.log("Загрузка ${song.id}", IOException(e.javaClass.simpleName))
-                if (e.message == "Storage full" || !Net.online()) break
+        }
+        var reason = ""
+        var waits = 0
+        songs@ for ((index, song) in unique.withIndex()) {
+            if (!job.active()) break
+            if (store.audio(song.id) != null) continue
+            val label = Lang.str(R.string.offline_progress, index + 1, unique.size, song.title)
+            while (job.active()) {
+                if (cache.pin(song.id, store)) continue@songs
+                if (!Net.online()) {
+                    reason = Lang.str(R.string.no_connection)
+                    break@songs
+                }
+                progress(label, index)
+                try {
+                    MusicDownload.save(store, song, job::active)
+                    continue@songs
+                } catch (e: Exception) {
+                    if (!job.active()) break@songs
+                    val delay = job.fallback.retryIn()
+                    val unavailable = MusicFallback.eligible(e) || e is MusicVerificationRequired
+                    if (unavailable && delay > 0) {
+                        if (delay <= 31_000 && waits < 2) {
+                            waits++
+                            progress(Lang.str(R.string.offline_wait, (delay + 999) / 1000), index)
+                            val until = android.os.SystemClock.elapsedRealtime() + delay + 100
+                            while (job.active() && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(250)
+                            continue
+                        }
+                        reason = Lang.str(R.string.offline_pause, (delay + 999) / 1000)
+                    } else reason = Lang.str(when {
+                        e.message == "Storage full" -> R.string.offline_space
+                        !Net.online() -> R.string.no_connection
+                        e is MusicVerificationRequired -> R.string.open_youtube_login_required
+                        e is MusicDownload.DownloadIssue && e.message?.startsWith("check") == true -> R.string.offline_check
+                        else -> R.string.offline_source
+                    })
+                    ErrorLog.log("Загрузка ${song.id}", IOException("${MusicDownload.describe(e)} retryMs=$delay"))
+                    if ((unavailable && delay > 0) || e.message == "Storage full" || !Net.online()) break@songs
+                    continue@songs
+                }
             }
         }
         val count = set.rows.count { store.audio(it.id) != null }
-        return Lang.str(R.string.offline_result, set.title, count, set.total)
+        val summary = Lang.str(R.string.offline_result, set.title, count, set.total)
+        return if (reason.isBlank() || count == set.total) summary else "$summary\n$reason"
     }
 
     private fun stopDownloads() {

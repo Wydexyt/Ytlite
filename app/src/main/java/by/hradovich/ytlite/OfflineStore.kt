@@ -64,6 +64,16 @@ internal class OfflineStore(private val dir: File) {
     }
 
     fun saveTrack(id: String, writeAudio: (File) -> Unit) = write(path(id, "audio"), writeAudio)
+    fun adopt(id: String, cached: File) {
+        val target = path(id, "audio")
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw IOException("Storage unavailable")
+        try {
+            Files.move(cached.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            saveTrack(id) { cached.copyTo(it, overwrite = true) }
+            cached.delete()
+        }
+    }
     fun saveArt(id: String, writeImage: (File) -> Unit) = write(path(id, "jpg"), writeImage)
 
     fun save(set: OfflineSet) {
